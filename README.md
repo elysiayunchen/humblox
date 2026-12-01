@@ -85,6 +85,7 @@ pnpm fetch:instruments   # 缺哪个补哪个，--force 全部重下
 
 ## 文档
 
+- [使用说明](docs/GUIDE.md)：给用的人看，从哼第一段到拼出成品的完整操作
 - [调研报告](docs/RESEARCH.md)：同类产品、可用的开源项目、技术路线与许可证要点
 - [开发计划](docs/PLAN.md)：产品定位、设计原则、技术方案、里程碑与验收标准
 

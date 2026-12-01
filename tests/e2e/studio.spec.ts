@@ -152,3 +152,46 @@ test('播放会走播放头，删掉积木工程变空', async ({ page }) => {
   await page.getByTestId('clip-remove').click()
   await expect(page.getByTestId('studio-empty')).toBeVisible()
 })
+
+test('连续快速拖两次，两次都生效（写库竞态回归）', async ({ page }) => {
+  await page.goto('/')
+  await recordOnce(page)
+  await waitForTrackCount(page, 1)
+  // 等自动播放结束，避免和播放抢写库时机
+  await expect(page.getByTestId('studio-play')).toHaveText(/播放/, { timeout: 90_000 })
+
+  const clip = page.getByTestId('clip-block').first()
+  const originalStart = Number(await clip.getAttribute('data-start-sec'))
+
+  // 第一次拖：往右 92px ≈ 2 秒
+  let box = await clip.boundingBox()
+  expect(box).not.toBeNull()
+  const centerY = (box?.y ?? 0) + (box?.height ?? 0) / 2
+  await page.mouse.move((box?.x ?? 0) + (box?.width ?? 0) / 2, centerY)
+  await page.mouse.down()
+  await page.mouse.move((box?.x ?? 0) + (box?.width ?? 0) / 2 + 92, centerY, { steps: 6 })
+  await page.mouse.up()
+
+  const afterFirst = Number(await clip.getAttribute('data-start-sec'))
+  expect(afterFirst).toBeGreaterThan(originalStart + 1)
+
+  // 第二次拖几乎紧接着：不给后台写库留时间，复现「读-改-写互相覆盖」的竞态
+  await page.waitForTimeout(120)
+  box = await clip.boundingBox()
+  await page.mouse.move((box?.x ?? 0) + (box?.width ?? 0) / 2, centerY)
+  await page.mouse.down()
+  await page.mouse.move((box?.x ?? 0) + (box?.width ?? 0) / 2 + 92, centerY, { steps: 6 })
+  await page.mouse.up()
+
+  const afterSecond = Number(await clip.getAttribute('data-start-sec'))
+  // 修复前：第二次写库会把第一次拖的位置抹掉，这条断言必挂
+  expect(afterSecond).toBeGreaterThan(afterFirst + 1)
+
+  // 刷新后两次拖动的结果都得在
+  await page.reload()
+  await waitForTrackCount(page, 1)
+  const persisted = Number(
+    await page.getByTestId('clip-block').first().getAttribute('data-start-sec'),
+  )
+  expect(persisted).toBeCloseTo(afterSecond, 1)
+})

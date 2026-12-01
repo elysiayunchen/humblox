@@ -18,6 +18,7 @@ import {
   snapSec,
   timelineDurationSec,
   type Track,
+  type TrackClip,
 } from '@core/timeline'
 import { createAudioMonitor, type AudioMonitor } from '@audio/audioMonitor'
 import { createPitchTrack, type PitchTrack } from '@audio/pitchTrack'
@@ -43,14 +44,10 @@ import {
   appendSource,
   clearProject,
   countClips,
-  duplicateClip as duplicateClipInStore,
   emptyProject,
   loadProject,
-  removeClip as removeClipInStore,
-  removeTrack,
+  saveProject,
   sourceMap,
-  updateClip,
-  updateTrack,
   type ProjectFileV2,
   type ProjectSource,
 } from '@storage/projectStore'
@@ -407,15 +404,33 @@ export function StudioPage(): React.JSX.Element {
   /* ---------- 工程编辑 ---------- */
 
   /**
-   * 拖动松手后立刻在本地把位置定下来，再异步写库。
-   * 只等写库的话，中间那一下会闪回原位——因为 ClipBlock 的临时位置已经清了，
-   * 而工程对象还是旧的。
+   * 所有编辑共用：以界面上的状态为准改，改完**整体**写库。
+   *
+   * 之前的做法是「乐观更新 + 后台读-改-写」，听着稳妥，实际有个致命竞态：
+   * 连续拖两次积木，第二次的读库发生在第一次写库之前，读到的还是旧数据——
+   * 写回去就把第一次的修改抹掉了，UI 再被写库回调拉回去。用户看到的就是
+   * 「拖了又弹回去」「怎么拖都不变」，播放自然还是原来的排队顺序。
+   *
+   * 整体写就简单了：最后写的总是包含全部修改的那份。
+   * 副作用放在 state 更新器里不算优雅，但必须拿到「编辑后的值」；
+   * saveProject 幂等，StrictMode 双调用写两次同一份数据，无害。
    */
-  const handleMoveClip = useCallback((trackId: string, clipId: string, startSec: number) => {
-    const finalStart = clampStartSec(snapSec(startSec))
-    setProject((current) => {
-      if (current === null) return current
-      return {
+  const applyEdit = useCallback(
+    (editor: (current: ProjectFileV2) => ProjectFileV2): void => {
+      setProject((current) => {
+        if (current === null) return current
+        const next = editor(current)
+        void saveProject(next)
+        return next
+      })
+    },
+    [],
+  )
+
+  const handleMoveClip = useCallback(
+    (trackId: string, clipId: string, startSec: number) => {
+      const finalStart = clampStartSec(snapSec(startSec))
+      applyEdit((current) => ({
         ...current,
         tracks: current.tracks.map((track) =>
           track.id === trackId
@@ -427,46 +442,56 @@ export function StudioPage(): React.JSX.Element {
               }
             : track,
         ),
-      }
-    })
-    void updateClip(trackId, clipId, { startSec: finalStart }).then(setProject)
-  }, [])
+      }))
+    },
+    [applyEdit],
+  )
 
   /** 拉长片段。超过原录音长度就自动循环——这是「一段旋律重复四遍」的做法。 */
   const handleResizeClip = useCallback(
     (trackId: string, clipId: string, durationSec: number) => {
       const finalDuration = Math.max(snapSec(durationSec), 0.5)
-      setProject((current) => {
-        if (current === null) return current
-        return {
-          ...current,
-          tracks: current.tracks.map((track) =>
-            track.id === trackId
-              ? {
-                  ...track,
-                  clips: track.clips.map((clip) =>
-                    clip.id === clipId ? { ...clip, durationSec: finalDuration } : clip,
-                  ),
-                }
-              : track,
-          ),
-        }
-      })
-      void updateClip(trackId, clipId, { durationSec: finalDuration }).then(setProject)
+      applyEdit((current) => ({
+        ...current,
+        tracks: current.tracks.map((track) =>
+          track.id === trackId
+            ? {
+                ...track,
+                clips: track.clips.map((clip) =>
+                  clip.id === clipId ? { ...clip, durationSec: finalDuration } : clip,
+                ),
+              }
+            : track,
+        ),
+      }))
     },
-    [],
+    [applyEdit],
   )
 
-  const handleDuplicateClip = useCallback((trackId: string, clipId: string) => {
-    void duplicateClipInStore(trackId, clipId).then(setProject)
-  }, [])
+  const handleDuplicateClip = useCallback(
+    (trackId: string, clipId: string) => {
+      applyEdit((current) => ({
+        ...current,
+        tracks: current.tracks.map((track) => {
+          if (track.id !== trackId) return track
+          const found = track.clips.find((clip) => clip.id === clipId)
+          if (found === undefined) return track
+          const copy: TrackClip = {
+            ...found,
+            id: crypto.randomUUID(),
+            startSec: found.startSec + found.durationSec,
+          }
+          return { ...track, clips: [...track.clips, copy] }
+        }),
+      }))
+    },
+    [applyEdit],
+  )
 
-  const handleRemoveClip = useCallback((trackId: string, clipId: string) => {
-    setSelectedClipId(null)
-    // 乐观更新，规则和 store 一致：删完变空的轨道一起收走
-    setProject((current) => {
-      if (current === null) return current
-      return {
+  const handleRemoveClip = useCallback(
+    (trackId: string, clipId: string) => {
+      setSelectedClipId(null)
+      applyEdit((current) => ({
         ...current,
         tracks: current.tracks
           .map((track) =>
@@ -475,21 +500,35 @@ export function StudioPage(): React.JSX.Element {
               : track,
           )
           .filter((track) => track.clips.length > 0),
-      }
-    })
-    void removeClipInStore(trackId, clipId).then(setProject)
-  }, [])
+      }))
+    },
+    [applyEdit],
+  )
 
-  const handleToggleMute = useCallback((trackId: string, muted: boolean) => {
-    void updateTrack(trackId, { muted }).then(setProject)
-  }, [])
+  const handleToggleMute = useCallback(
+    (trackId: string, muted: boolean) => {
+      applyEdit((current) => ({
+        ...current,
+        tracks: current.tracks.map((track) =>
+          track.id === trackId ? { ...track, muted } : track,
+        ),
+      }))
+    },
+    [applyEdit],
+  )
 
-  const handleRemoveTrack = useCallback((track: Track) => {
-    if (!window.confirm(`删掉「${track.name}」？这条轨上的积木会一起消失。`)) return
-    setSelectedTrackId(null)
-    setSelectedClipId(null)
-    void removeTrack(track.id).then(setProject)
-  }, [])
+  const handleRemoveTrack = useCallback(
+    (track: Track) => {
+      if (!window.confirm(`删掉「${track.name}」？这条轨上的积木会一起消失。`)) return
+      setSelectedTrackId(null)
+      setSelectedClipId(null)
+      applyEdit((current) => ({
+        ...current,
+        tracks: current.tracks.filter((item) => item.id !== track.id),
+      }))
+    },
+    [applyEdit],
+  )
 
   const handleInstrumentChange = useCallback(
     (id: string) => {
@@ -501,27 +540,47 @@ export function StudioPage(): React.JSX.Element {
         setMessage(`下次哼就用${name}`)
         return
       }
-      void updateTrack(trackId, { instrumentId: id }).then((next) => {
-        setProject(next)
-        stopPlayback()
-        const playback = playTimeline(next.tracks, sourceMap(next.sources))
-        if (playback.durationSec <= 0) {
-          setMessage(`${name}`)
-          return
-        }
-        playbackRef.current = playback
-        setPlaying(true)
-        startPlayheadLoop()
-        setMessage(isInstrumentLoaded(id) ? `${name}，听听看` : `正在准备${name}……`)
-        void playback.ready.then(() => setMessage(`${name}，听听看`))
-      })
+
+      // 换音色会立刻重播整首，所以这里要用「改完」的完整文件，而不是等渲染
+      const current = projectRef.current
+      if (current === null) return
+      const next: ProjectFileV2 = {
+        ...current,
+        tracks: current.tracks.map((track) =>
+          track.id === trackId ? { ...track, instrumentId: id } : track,
+        ),
+      }
+      applyEdit(() => next)
+
+      stopPlayback()
+      const playback = playTimeline(next.tracks, sourceMap(next.sources))
+      if (playback.durationSec <= 0) {
+        setMessage(name)
+        return
+      }
+      playbackRef.current = playback
+      setPlaying(true)
+      startPlayheadLoop()
+      setMessage(isInstrumentLoaded(id) ? `${name}，听听看` : `正在准备${name}……`)
+      void playback.ready.then(() => setMessage(`${name}，听听看`))
     },
-    [selectedTrackId, startPlayheadLoop, stopPlayback],
+    [applyEdit, selectedTrackId, startPlayheadLoop, stopPlayback],
   )
+
+  const handleClear = useCallback(() => {
+    if (!window.confirm('清空工程？所有录音都会消失，找不回来。')) return
+    stopPlayback()
+    void clearProject().then(() => {
+      setProject(emptyProject())
+      setSelectedTrackId(null)
+      setSelectedClipId(null)
+      setMessage('清空了，从头再来。')
+    })
+  }, [stopPlayback])
 
   /**
    * 导出 MIDI：只写音符，不写声音。
-   * 好处是体积极小、能在任何音乐软件里继续编辑；代价是听不到我们这十二种音色，
+   * 体积极小、能在任何音乐软件里继续编辑；代价是听不到这十二种音色，
    * 对方软件会用它自己的音源演奏。
    */
   const handleExportMidi = useCallback(() => {
@@ -549,17 +608,14 @@ export function StudioPage(): React.JSX.Element {
     const noteCount = parts.reduce((sum, part) => sum + part.notes.length, 0)
 
     const bytes = encodeMidi(parts, { title: '亨伯' })
-    downloadBlob(
-      new Blob([bytes], { type: 'audio/midi' }),
-      `humblox-${todayStamp()}.mid`,
-    )
+    downloadBlob(new Blob([bytes], { type: 'audio/midi' }), `humblox-${todayStamp()}.mid`)
     setExportOpen(false)
     setMessage(`MIDI 导出好了：${parts.length} 种乐器、${noteCount} 个音`)
   }, [])
 
   /**
    * 导出 WAV：把多轨真正渲染成声音。
-   * 这一步要重新跑一遍所有音色，比 MIDI 慢，但得到的是「你听到的那个版本」。
+   * 要重新跑一遍所有音色，比 MIDI 慢，但得到的是「你听到的那个版本」。
    */
   const handleExportWav = useCallback(async () => {
     const file = projectRef.current
@@ -588,17 +644,6 @@ export function StudioPage(): React.JSX.Element {
       setExporting(false)
     }
   }, [])
-
-  const handleClear = useCallback(() => {
-    if (!window.confirm('清空工程？所有录音都会消失，找不回来。')) return
-    stopPlayback()
-    void clearProject().then(() => {
-      setProject(emptyProject())
-      setSelectedTrackId(null)
-      setSelectedClipId(null)
-      setMessage('清空了，从头再来。')
-    })
-  }, [stopPlayback])
 
   /** 拖灵敏度滑杆：只影响下一次录音。已录好的片段不跟着变——
    *  工作台里每块积木是独立成品，改全局阈值会把它们一起搅乱。 */

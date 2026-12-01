@@ -256,6 +256,7 @@
 .tl-lane {
   position: relative;
   flex: 0 0 auto;
+  overflow: hidden;
   /* 竖线是秒刻度，和刻度尺对齐 */
   background-color: var(--surface);
   background-image: linear-gradient(to right, var(--border) 1px, transparent 1px);

@@ -18,6 +18,12 @@ export interface TrackLaneProps {
   track: Track
   sources: ReadonlyMap<string, ProjectSource>
   pxPerSec: number
+  /**
+   * 轨道条宽度（px）。必须和刻度尺、内容区完全一致——
+   * 之前这里写死 30 秒，内容区却是按时长算的，两边差出的一大截没有刻度线，
+   * 积木拖进去就成了「飘在空白里的残影」。
+   */
+  laneWidth: number
   /** 轨道序号，用来轮换片段颜色 */
   index: number
   selectedClipId: string | null
@@ -36,6 +42,7 @@ export function TrackLane(props: TrackLaneProps): React.JSX.Element {
     track,
     sources,
     pxPerSec,
+    laneWidth,
     index,
     selectedClipId,
     onSelectClip,
@@ -92,7 +99,7 @@ export function TrackLane(props: TrackLaneProps): React.JSX.Element {
 
       <div
         className="tl-lane"
-        style={{ width: `${Math.max(props.pxPerSec * 30, 320)}px` }}
+        style={{ width: `${laneWidth}px` }}
         onClick={() => {
           onSelectClip(null)
           onSelectTrack(track.id)
@@ -122,6 +129,22 @@ export function TrackLane(props: TrackLaneProps): React.JSX.Element {
       </div>
     </div>
   )
+}
+
+/** 横向滚动容器。拖到视口边缘时它要自己滚起来，不然块会「消失」在视野外。 */
+function findScroller(node: HTMLElement): HTMLElement | null {
+  return node.closest('.tl-scroll')
+}
+
+/** 指针贴近视口左右边缘时让容器往那个方向滚，速度和超出量成正比。 */
+function autoScroll(scroller: HTMLElement, clientX: number): void {
+  const rect = scroller.getBoundingClientRect()
+  const edge = 90
+  if (clientX > rect.right - edge) {
+    scroller.scrollLeft += (clientX - (rect.right - edge)) / 3
+  } else if (clientX < rect.left + edge) {
+    scroller.scrollLeft -= (rect.left + edge - clientX) / 3
+  }
 }
 
 interface ClipBlockProps {
@@ -223,6 +246,11 @@ function ClipBlock(props: ClipBlockProps): React.JSX.Element {
       const deltaSec = (event.clientX - drag.originX) / pxPerSec
       if (Math.abs(event.clientX - drag.originX) > 3) movedRef.current = true
       setDragStart(clampStartSec(snapSec(drag.originStart + deltaSec)))
+
+      // 拖到视口边缘就自动滚：没有这个，想拖到远处根本拖不过去——
+      // 块在屏幕外继续跑，看起来就像「消失在空白里」
+      const scroller = findScroller(event.currentTarget)
+      if (scroller !== null) autoScroll(scroller, event.clientX)
     },
     [pxPerSec],
   )
@@ -240,9 +268,22 @@ function ClipBlock(props: ClipBlockProps): React.JSX.Element {
       if (dragStart !== null && Math.abs(dragStart - clip.startSec) > 1e-6) {
         onMove(dragStart)
       }
+      // 松手后把块滚回视野里：拖远了的话，块此刻多半在屏幕外。
+      // 必须等 React 把时间轴扩到新宽度之后再滚——松手瞬间容器还是旧宽度，
+      // 根本滚不动（实测 scrollLeft 卡在 0）。元素引用先存下来，回调里再用。
+      if (dragStart !== null) {
+        const blockEl = event.currentTarget
+        const targetLeft = dragStart * pxPerSec - 120
+        window.setTimeout(() => {
+          const scroller = findScroller(blockEl)
+          if (scroller !== null) {
+            scroller.scrollTo({ left: Math.max(0, targetLeft), behavior: 'smooth' })
+          }
+        }, 80)
+      }
       setDragStart(null)
     },
-    [clip.startSec, dragStart, onMove],
+    [clip.startSec, dragStart, onMove, pxPerSec],
   )
 
   // 拖过之后指针抬起会被当成点击，这里挡掉，免得选中的同时弹出菜单

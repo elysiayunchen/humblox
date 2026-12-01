@@ -741,6 +741,7 @@ export function StudioPage(): React.JSX.Element {
                   track={track}
                   sources={sources}
                   pxPerSec={PX_PER_SEC}
+                  laneWidth={contentWidth}
                   index={index}
                   selectedClipId={selectedClipId}
                   onSelectClip={setSelectedClipId}

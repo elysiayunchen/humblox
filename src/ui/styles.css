@@ -384,3 +384,215 @@ button.recording {
   height: 150px;
   margin-bottom: 16px;
 }
+
+/* ---------- 哼唱台（首页） ---------- */
+
+.sing-shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 44px;
+  padding: 48px 24px 36px;
+}
+
+.sing-header {
+  text-align: center;
+}
+
+.sing-header h1 {
+  margin: 0 0 8px;
+  font-size: 30px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+.sing-header p {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 15px;
+}
+
+.sing-main {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 22px;
+  width: 100%;
+  max-width: 720px;
+}
+
+.sing-button {
+  position: relative;
+  width: 176px;
+  height: 176px;
+  border-radius: 50%;
+  border: none;
+  background: var(--accent);
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  cursor: pointer;
+  transition: transform 0.15s ease, background 0.2s ease;
+}
+
+.sing-button:hover {
+  transform: scale(1.03);
+}
+
+.sing-button:active {
+  transform: scale(0.98);
+}
+
+.sing-button.recording {
+  background: var(--danger);
+}
+
+.sing-button-icon {
+  width: 34px;
+  height: 34px;
+  fill: currentColor;
+}
+
+.sing-button-label {
+  font-size: 13px;
+  letter-spacing: 0.02em;
+}
+
+.sing-button-sec {
+  font-family: var(--mono);
+  font-size: 34px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sing-button-ring {
+  position: absolute;
+  inset: -10px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.sing-button.recording .sing-button-ring {
+  animation: sing-pulse 1.5s ease-out infinite;
+}
+
+@keyframes sing-pulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.45;
+  }
+  100% {
+    transform: scale(1.18);
+    opacity: 0;
+  }
+}
+
+.sing-hint {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 14px;
+  min-height: 22px;
+}
+
+.sing-live {
+  width: 100%;
+  display: grid;
+  gap: 8px;
+}
+
+.sing-level {
+  font-size: 12px;
+  color: var(--text-dim);
+  text-align: right;
+}
+
+.sing-working {
+  display: grid;
+  justify-items: center;
+  gap: 16px;
+  color: var(--text-dim);
+  font-size: 14px;
+}
+
+.sing-working p {
+  margin: 0;
+}
+
+.sing-spinner {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2.5px solid var(--border);
+  border-top-color: var(--accent);
+  animation: sing-spin 0.9s linear infinite;
+}
+
+@keyframes sing-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.sing-result {
+  width: 100%;
+  display: grid;
+  gap: 18px;
+}
+
+.sing-visual {
+  width: 100%;
+}
+
+.sing-actions {
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+.sing-error {
+  display: grid;
+  gap: 14px;
+  justify-items: center;
+  text-align: center;
+}
+
+.sing-error p {
+  margin: 0;
+  color: var(--danger);
+  font-size: 14px;
+  line-height: 1.65;
+  max-width: 460px;
+}
+
+.sing-warn {
+  margin: 0;
+  color: var(--danger);
+  font-size: 12px;
+  text-align: center;
+  max-width: 460px;
+  line-height: 1.6;
+}
+
+.sing-footer {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.sing-footer a {
+  color: var(--text-dim);
+  text-decoration: none;
+}
+
+.sing-footer a:hover {
+  color: var(--accent);
+}

@@ -53,9 +53,18 @@ async function readRun(page: Page): Promise<RunResult> {
   }
 }
 
-/** 打开页面并等预热完成，保证测到的是稳态性能而不是初始化开销。 */
+/**
+ * 打开调试台并等预热完成，保证测到的是稳态性能而不是初始化开销。
+ *
+ * 循环里必须 reload 而不是重复 goto 同一个 URL——Chrome 会把只有 hash 相同的
+ * 导航当成同文档跳转，页面不重载，上一次的结果还挂在那儿，断言就会读到残留状态。
+ */
 async function openReady(page: Page): Promise<void> {
-  await page.goto('/')
+  if (page.url().includes('#/debug')) {
+    await page.reload()
+  } else {
+    await page.goto('/#/debug')
+  }
   await expect(page.getByTestId('engine-state')).toHaveAttribute('data-state', 'ready', {
     timeout: 120_000,
   })

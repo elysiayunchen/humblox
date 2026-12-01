@@ -15,7 +15,7 @@ test('假麦克风录音能走完转谱链路', async ({ page }) => {
   page.on('console', (msg) => logs.push(`[${msg.type()}] ${msg.text()}`))
   page.on('pageerror', (err) => logs.push(`[pageerror] ${err.message}`))
 
-  await page.goto('/')
+  await page.goto('/#/debug')
   await expect(page.getByTestId('engine-state')).toHaveAttribute('data-state', 'ready', {
     timeout: 120_000,
   })

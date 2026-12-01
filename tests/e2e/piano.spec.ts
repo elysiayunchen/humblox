@@ -22,7 +22,7 @@ test('钢琴音色能加载并回放', async ({ page }) => {
     }
   })
 
-  await page.goto('/')
+  await page.goto('/#/debug')
   await expect(page.getByTestId('engine-state')).toHaveAttribute('data-state', 'ready', {
     timeout: 120_000,
   })

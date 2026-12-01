@@ -195,3 +195,12 @@ test('连续快速拖两次，两次都生效（写库竞态回归）', async ({
   )
   expect(persisted).toBeCloseTo(afterSecond, 1)
 })
+
+test('录音时有实时频谱，声音进没进来一眼可见', async ({ page }) => {
+  await page.goto('/')
+  await page.getByTestId('studio-record').click()
+  await expect(page.getByTestId('spectrum')).toBeVisible()
+  // 停止后面板收起，频谱一起消失
+  await page.getByTestId('studio-record').click()
+  await expect(page.getByTestId('spectrum')).toHaveCount(0)
+})

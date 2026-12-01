@@ -756,3 +756,9 @@
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent), 0 0 14px var(--accent-soft);
 }
+
+/* 工作台的录音面板比调试台紧凑，频谱矮一点刚好 */
+.studio-live .spectrum {
+  height: 72px;
+  border-radius: 6px;
+}

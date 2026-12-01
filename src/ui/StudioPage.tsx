@@ -52,6 +52,7 @@ import {
   type ProjectSource,
 } from '@storage/projectStore'
 import { PitchTimeline } from './PitchTimeline'
+import { SpectrumMeter } from './SpectrumMeter'
 import { TRACK_HEAD_WIDTH, TRACK_HEIGHT, TimelineRuler, TrackLane } from './TrackLane'
 
 type Stage = 'idle' | 'recording' | 'working'
@@ -87,6 +88,8 @@ export function StudioPage(): React.JSX.Element {
   const [sensitivity, setSensitivity] = useState(0.5)
   const [silentWarning, setSilentWarning] = useState(false)
   const [engineReady, setEngineReady] = useState(false)
+  /** 录音中的实时监控器，频谱靠它画。放 state 是因为 canvas 每帧读它 */
+  const [monitor, setMonitor] = useState<AudioMonitor | null>(null)
   const [exportOpen, setExportOpen] = useState(false)
   const [exporting, setExporting] = useState(false)
   /** 可用的麦克风列表。没授权时浏览器会隐藏设备名，只能显示序号 */
@@ -174,6 +177,7 @@ export function StudioPage(): React.JSX.Element {
   const stopMonitor = useCallback(() => {
     monitorRef.current?.stop()
     monitorRef.current = null
+    setMonitor(null)
     stopTicker()
   }, [stopTicker])
 
@@ -360,6 +364,7 @@ export function StudioPage(): React.JSX.Element {
 
       const audioMonitor = createAudioMonitor(stream)
       monitorRef.current = audioMonitor
+      setMonitor(audioMonitor)
       setPeakLevel(0)
 
       const track = createPitchTrack()
@@ -808,6 +813,7 @@ export function StudioPage(): React.JSX.Element {
               <span className="mono">{recordSec.toFixed(1)}s</span>
               <span>{peakLevel > 0.002 ? '正在听' : '太安静了，靠近麦克风'}</span>
             </div>
+            <SpectrumMeter monitor={monitor} active={stage === 'recording'} />
             {pitchTrack !== null && <PitchTimeline track={pitchTrack} active />}
           </div>
         )}

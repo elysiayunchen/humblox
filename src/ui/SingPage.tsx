@@ -13,7 +13,13 @@ import { extractWaveform, type WaveformData } from '@core/waveform'
 import { createAudioMonitor, type AudioMonitor } from '@audio/audioMonitor'
 import { createPitchTrack, type PitchTrack } from '@audio/pitchTrack'
 import { describeMicError, isEmbeddedWebView, openMicrophone } from '@audio/microphone'
-import { playPiano } from '@audio/piano'
+import {
+  DEFAULT_INSTRUMENT_ID,
+  INSTRUMENTS,
+  findInstrument,
+  isInstrumentLoaded,
+  playInstrument,
+} from '@audio/instruments'
 import { transcribeAudioBuffer, warmup } from '@transcribe/basicPitch'
 import {
   addClip,
@@ -42,6 +48,7 @@ export function SingPage(): React.JSX.Element {
   const [silentWarning, setSilentWarning] = useState(false)
   const [project, setProject] = useState<ProjectFileV1 | null>(null)
   const [sensitivity, setSensitivity] = useState(0.5)
+  const [instrumentId, setInstrumentId] = useState(DEFAULT_INSTRUMENT_ID)
 
   const recorderRef = useRef<MediaRecorder | null>(null)
   const chunksRef = useRef<Blob[]>([])
@@ -53,6 +60,8 @@ export function SingPage(): React.JSX.Element {
   const startedAtRef = useRef(0)
   /** 灵敏度也存一份 ref：重转是在定时器里触发的，读 state 会拿到闭包里的旧值 */
   const sensitivityRef = useRef(0.5)
+  /** 音色同理：播放可能在回调里触发，读 state 会拿到旧值 */
+  const instrumentIdRef = useRef(DEFAULT_INSTRUMENT_ID)
   /** 最近一次录音，改灵敏度时用它重新转谱，不用重录 */
   const lastBlobRef = useRef<Blob | null>(null)
   /** 当前片段在工程里的 id。重转用同一个 id，避免每拖一下滑杆就多出一段 */
@@ -96,6 +105,10 @@ export function SingPage(): React.JSX.Element {
       sensitivityRef.current = restoredSensitivity
       lastBlobRef.current = latest.audio
       currentClipIdRef.current = latest.id
+
+      const restoredInstrument = latest.instrumentId ?? DEFAULT_INSTRUMENT_ID
+      setInstrumentId(restoredInstrument)
+      instrumentIdRef.current = restoredInstrument
 
       // 波形要从原始录音重建——工程里存的是录音本身，不是画好的图
       try {
@@ -171,6 +184,7 @@ export function SingPage(): React.JSX.Element {
           audioType: blob.type,
           notes: result.notes,
           sensitivity: usedSensitivity,
+          instrumentId: instrumentIdRef.current,
           transcribe: {
             rawCount: result.rawCount,
             inferenceMs: result.inferenceMs,
@@ -188,7 +202,7 @@ export function SingPage(): React.JSX.Element {
       }
 
       playbackRef.current?.stop()
-      const playback = playPiano(result.notes)
+      const playback = playInstrument(result.notes, { instrumentId: instrumentIdRef.current })
       playbackRef.current = playback
       setMessage(
         playback.cached ? `听听看，${result.notes.length} 个音` : '正在准备钢琴，马上就好……',
@@ -226,6 +240,48 @@ export function SingPage(): React.JSX.Element {
       }, 450)
     },
     [runTranscribe],
+  )
+
+  /**
+   * 换音色：立刻用新音色把刚才那段重放一遍，不用重录也不用重转。
+   * 没录过东西时只记住选择，下次哼就用它。
+   */
+  const handleInstrumentChange = useCallback(
+    (id: string) => {
+      if (id === instrumentIdRef.current) return
+      setInstrumentId(id)
+      instrumentIdRef.current = id
+      const name = findInstrument(id)?.name ?? '新音色'
+
+      if (notes.length === 0) {
+        setMessage(`下次哼就用${name}`)
+        return
+      }
+
+      // 选择必须落进工程，否则一刷新就退回默认音色
+      const clipId = currentClipIdRef.current
+      if (clipId !== null) {
+        void (async () => {
+          const file = await loadProject()
+          const existing = file?.clips.find((item) => item.id === clipId)
+          if (existing === undefined) return
+          setProject(await addClip({ ...existing, instrumentId: id }))
+        })()
+      }
+
+      playbackRef.current?.stop()
+      const playback = playInstrument(notes, { instrumentId: id })
+      playbackRef.current = playback
+      setMessage(isInstrumentLoaded(id) ? `${name}，听听看` : `正在准备${name}……`)
+      void playback.ready
+        .then(() => {
+          setMessage(`${name}，听听看`)
+        })
+        .catch((error: unknown) => {
+          setMessage(`音色加载失败：${error instanceof Error ? error.message : String(error)}`)
+        })
+    },
+    [notes],
   )
 
   const startRecording = useCallback(async () => {
@@ -270,6 +326,8 @@ export function SingPage(): React.JSX.Element {
 
       recorder.onstop = () => {
         const recordedSec = (performance.now() - startedAtRef.current) / 1000
+        // 电平必须在停监看器之前读——停完再看只会拿到 0，会误报「没收到声音」
+        const finalPeak = audioMonitor.peak()
         stopMonitor()
         for (const item of stream.getTracks()) {
           item.stop()
@@ -281,7 +339,7 @@ export function SingPage(): React.JSX.Element {
           setMessage('刚才太短了，再哼长一点。')
           return
         }
-        if (audioMonitor.peak() < 0.002) {
+        if (finalPeak < 0.002) {
           setSilentWarning(true)
         }
         void runTranscribe(blob)
@@ -313,7 +371,7 @@ export function SingPage(): React.JSX.Element {
   const replay = useCallback(() => {
     if (notes.length === 0) return
     playbackRef.current?.stop()
-    const playback = playPiano(notes)
+    const playback = playInstrument(notes, { instrumentId: instrumentIdRef.current })
     playbackRef.current = playback
     void playback.ready.catch(() => setMessage('钢琴音色加载失败'))
   }, [notes])
@@ -436,6 +494,24 @@ export function SingPage(): React.JSX.Element {
             )}
             {waveform !== null && <WaveformNotes waveform={waveform} notes={notes} />}
 
+            <div className="sing-instruments" data-testid="sing-instruments">
+              <div className="sing-section-label">换个音色</div>
+              <div className="instrument-row">
+                {INSTRUMENTS.map((item) => (
+                  <button
+                    key={item.id}
+                    className={`instrument-card${item.id === instrumentId ? ' active' : ''}`}
+                    onClick={() => handleInstrumentChange(item.id)}
+                    data-testid={`instrument-${item.id}`}
+                    aria-pressed={item.id === instrumentId}
+                  >
+                    <span className="instrument-name">{item.name}</span>
+                    <span className="instrument-mood">{item.mood}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="sing-tune" data-testid="sing-tune">
               <div className="sing-tune-head">
                 <span>灵敏度</span>
@@ -458,6 +534,10 @@ export function SingPage(): React.JSX.Element {
                 <span>细节都收进来</span>
               </div>
             </div>
+
+            <p className="sing-hint" data-testid="sing-status">
+              {message}
+            </p>
 
             <div className="sing-actions">
               <button onClick={replay} data-testid="sing-replay">

@@ -8,7 +8,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Note as TonalNote } from 'tonal'
 import type { RawNote } from '@core/types'
 import { playNotes } from '@audio/preview'
-import { playPiano } from '@audio/piano'
+import { playInstrument } from '@audio/instruments'
 import {
   describeMicError,
   openMicrophone,
@@ -121,7 +121,7 @@ export function App(): React.JSX.Element {
         // 只对录音路径自动播；上传文件时还要先看指标，保持手动。
         if (autoPlay && result.notes.length > 0) {
           playbackRef.current?.stop()
-          const playback = playPiano(result.notes)
+          const playback = playInstrument(result.notes)
           playbackRef.current = playback
           setMessage(
             playback.cached
@@ -287,7 +287,7 @@ export function App(): React.JSX.Element {
     if (report === null) return
     playbackRef.current?.stop()
 
-    const playback = playPiano(report.notes)
+    const playback = playInstrument(report.notes)
     playbackRef.current = playback
     if (!playback.cached) {
       setMessage('首次加载钢琴音色（约 2.6 MB），马上就好……')

@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createAudioMonitor, type AudioMonitor } from '@audio/audioMonitor'
 import { describeMicError, openMicrophone } from '@audio/microphone'
-import { playPiano } from '@audio/piano'
+import { playInstrument } from '@audio/instruments'
 import { transcribeAudioBuffer, warmup, type TranscribeResult } from '@transcribe/basicPitch'
 import {
   blobToBase64,
@@ -202,7 +202,7 @@ export function BenchPage(): React.JSX.Element {
   const playTranscribed = useCallback(() => {
     if (draft === null) return
     playbackRef.current?.stop()
-    const playback = playPiano(draft.result.notes)
+    const playback = playInstrument(draft.result.notes)
     playbackRef.current = playback
     void playback.ready.catch(() => {
       setMessage('钢琴音色加载失败，检查音色文件在不在')

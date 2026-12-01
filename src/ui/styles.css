@@ -641,3 +641,63 @@ button.recording {
   font-size: 11px;
   color: var(--text-dim);
 }
+
+.sing-instruments {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+}
+
+.sing-section-label {
+  font-size: 13px;
+  color: var(--text-dim);
+}
+
+.instrument-row {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 2px 2px 8px;
+  scrollbar-width: thin;
+}
+
+.instrument-card {
+  flex: 0 0 auto;
+  display: grid;
+  gap: 2px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  text-align: center;
+  font-size: 13px;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.instrument-card:hover {
+  border-color: var(--accent);
+}
+
+.instrument-card.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.instrument-name {
+  font-size: 13px;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.instrument-mood {
+  font-size: 10px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.instrument-card.active .instrument-name {
+  color: var(--accent);
+  font-weight: 600;
+}

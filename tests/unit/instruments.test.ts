@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseSoundfontText } from '@audio/piano'
+import { parseSoundfontText } from '@audio/instruments'
 
 /**
  * soundfont 解析是纯函数，可以脱离浏览器测。

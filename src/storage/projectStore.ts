@@ -24,6 +24,8 @@ export interface ProjectClip {
   notes: RawNote[]
   /** 转谱时用的灵敏度 0–1。v1 的老数据没有这个字段，读的时候按默认 0.5 处理 */
   sensitivity?: number
+  /** 当前用哪个音色。老数据没有就按默认钢琴 */
+  instrumentId?: string
   /** 转谱当时的引擎信息，方便以后复现和排查 */
   transcribe: {
     rawCount: number

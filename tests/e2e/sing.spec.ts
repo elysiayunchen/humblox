@@ -61,6 +61,37 @@ test('调试台仍在 #/debug 可访问', async ({ page }) => {
 })
 
 /**
+ * 换音色：点一下就用新音色重放，选择要记进工程、刷新后还在。
+ * 竖琴那份要现下 2 MB，所以超时给得宽。
+ */
+test('换音色：点一下换掉，刷新后还记得', async ({ page }) => {
+  test.setTimeout(240_000)
+
+  await page.goto('/')
+  await page.getByTestId('sing-button').click()
+  await page.waitForTimeout(2200)
+  await page.getByTestId('sing-button').click()
+  await expect(page.getByTestId('sing-result')).toBeVisible({ timeout: 120_000 })
+
+  // 十二种音色都要在界面上
+  const cards = page.locator('.instrument-card')
+  expect(await cards.count()).toBe(12)
+
+  await expect(page.getByTestId('instrument-acoustic_grand_piano')).toHaveClass(/active/)
+
+  await page.getByTestId('instrument-orchestral_harp').click()
+  await expect(page.getByTestId('instrument-orchestral_harp')).toHaveClass(/active/)
+  await expect(page.getByTestId('sing-status')).toContainText('竖琴', { timeout: 90_000 })
+  console.log('已切到竖琴：', (await page.getByTestId('sing-status').textContent())?.trim())
+
+  // 刷新后选择要留住
+  await page.reload()
+  await expect(page.getByTestId('sing-result')).toBeVisible({ timeout: 60_000 })
+  await expect(page.getByTestId('instrument-orchestral_harp')).toHaveClass(/active/)
+  console.log('刷新后仍是竖琴')
+})
+
+/**
  * 灵敏度滑杆：拖一下就该用新参数重转，但**不能**在工程里多出一段。
  * 重转复用同一个 clip id，这条断言就是守住那个复用逻辑。
  */

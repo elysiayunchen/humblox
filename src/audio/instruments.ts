@@ -1,0 +1,240 @@
+/**
+ * 乐器音色。
+ *
+ * 用 FluidR3_GM 的 MIDI.js soundfont（gleitz/midi-js-soundfonts）：每个乐器一个
+ * js 文件，里面塞满 `"音名": "data:audio/ogg;base64,..."`。单个 2–3.5 MB，
+ * 十二种合计约 29 MB，所以：
+ *
+ * - **按需加载**：只有真的要用某个乐器才下载，下载过就常驻内存。
+ * - **不阻塞首屏**：默认只预置钢琴，其余等用户切换时才拉。
+ * - **变调靠 playbackRate**：采样每三个半音一个，挪到目标音高最多差 1.5 个半音，
+ *   钢琴吉他这类听不太出来。
+ *
+ * 音色文件由 scripts/fetch-instruments.mjs 取到 public/instruments/。
+ */
+import type { RawNote } from '@core/types'
+
+/** 十二种音色，对应 PLAN 6.7 的心情映射。 */
+export interface InstrumentDef {
+  id: string
+  name: string
+  /** 心情分组，界面上按这个归类，不按音色学名 */
+  mood: string
+}
+
+export const INSTRUMENTS: readonly InstrumentDef[] = [
+  { id: 'acoustic_grand_piano', name: '钢琴', mood: '温柔' },
+  { id: 'orchestral_harp', name: '竖琴', mood: '温柔' },
+  { id: 'acoustic_guitar_steel', name: '木吉他', mood: '清新' },
+  { id: 'electric_guitar_clean', name: '电吉他', mood: '热血' },
+  { id: 'brass_section', name: '铜管', mood: '热血' },
+  { id: 'string_ensemble_1', name: '弦乐', mood: '忧郁' },
+  { id: 'electric_piano_1', name: '电钢琴', mood: '忧郁' },
+  { id: 'music_box', name: '音乐盒', mood: '空灵' },
+  { id: 'pad_2_warm', name: '合成器', mood: '空灵' },
+  { id: 'flute', name: '长笛', mood: '国风' },
+  { id: 'koto', name: '古筝', mood: '国风' },
+  { id: 'acoustic_bass', name: '贝斯', mood: '低音' },
+]
+
+export const DEFAULT_INSTRUMENT_ID = 'acoustic_grand_piano'
+
+export function findInstrument(id: string): InstrumentDef | undefined {
+  return INSTRUMENTS.find((item) => item.id === id)
+}
+
+const SAMPLE_FILE_REGEX =
+  /"([A-G]#?-?\d+)":\s*"data:audio\/[a-z0-9]+;base64,([A-Za-z0-9+/=]+)"/g
+const SEMITONES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
+
+type SamplePool = Array<[number, AudioBuffer]>
+
+export interface InstrumentPlayback {
+  stop: () => void
+  /** 音色加载并排程完成，失败时 reject */
+  ready: Promise<void>
+  /** 音色是否已经在内存里（判断要不要提示「首次加载」） */
+  cached: boolean
+}
+
+const cache = new Map<string, SamplePool>()
+const loading = new Map<string, Promise<SamplePool>>()
+
+let sharedContext: AudioContext | null = null
+
+function getContext(): AudioContext {
+  if (sharedContext === null) {
+    sharedContext = new AudioContext()
+  }
+  return sharedContext
+}
+
+/** 音名转 MIDI。C4 = 60，A4 = 69。 */
+function noteNameToMidi(name: string): number | null {
+  const match = /^([A-G]#?)(-?\d+)$/.exec(name)
+  if (match === null) return null
+  const pitch = match[1] ?? ''
+  const octave = Number(match[2] ?? '0')
+  const index = SEMITONES.indexOf(pitch)
+  if (index < 0) return null
+  return index + (octave + 1) * 12
+}
+
+async function decodeBase64(ctx: AudioContext, base64: string): Promise<AudioBuffer> {
+  const binary = atob(base64)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i)
+  }
+  return ctx.decodeAudioData(bytes.buffer)
+}
+
+/** 把 soundfont 的 js 文本解析成「MIDI → 采样」的有序数组。纯函数，可单测。 */
+export function parseSoundfontText(text: string): Array<{ midi: number; base64: string }> {
+  const found: Array<{ midi: number; base64: string }> = []
+  SAMPLE_FILE_REGEX.lastIndex = 0
+  let match = SAMPLE_FILE_REGEX.exec(text)
+  while (match !== null) {
+    const midi = noteNameToMidi(match[1] ?? '')
+    const base64 = match[2]
+    if (midi !== null && base64 !== undefined) {
+      found.push({ midi, base64 })
+    }
+    match = SAMPLE_FILE_REGEX.exec(text)
+  }
+  found.sort((a, b) => a.midi - b.midi)
+  return found
+}
+
+export function isInstrumentLoaded(id: string): boolean {
+  return cache.has(id)
+}
+
+function soundfontUrl(id: string): string {
+  return new URL(`instruments/${id}.js`, document.baseURI).href
+}
+
+/**
+ * 加载并解码某个乐器的全部采样。重复调用复用同一个 Promise，
+ * 失败时把 loading 表里的条目清掉，下次还能重试。
+ */
+export function loadInstrument(
+  id: string,
+  onProgress?: (ratio: number) => void,
+): Promise<SamplePool> {
+  const cached = cache.get(id)
+  if (cached !== undefined) return Promise.resolve(cached)
+
+  const pending = loading.get(id)
+  if (pending !== undefined) return pending
+
+  const task = (async (): Promise<SamplePool> => {
+    const ctx = getContext()
+    const response = await fetch(soundfontUrl(id))
+    if (!response.ok) {
+      throw new Error(`音色「${findInstrument(id)?.name ?? id}」加载失败（HTTP ${response.status}）`)
+    }
+    const text = await response.text()
+    const entries = parseSoundfontText(text)
+    if (entries.length === 0) {
+      throw new Error(`音色「${findInstrument(id)?.name ?? id}」文件里没解析出采样`)
+    }
+
+    const decoded: SamplePool = []
+    for (const [index, entry] of entries.entries()) {
+      decoded.push([entry.midi, await decodeBase64(ctx, entry.base64)])
+      onProgress?.((index + 1) / entries.length)
+    }
+    const pool = decoded.sort((a, b) => a[0] - b[0])
+    cache.set(id, pool)
+    loading.delete(id)
+    return pool
+  })().catch((error: unknown) => {
+    loading.delete(id)
+    throw error instanceof Error ? error : new Error(String(error))
+  })
+
+  loading.set(id, task)
+  return task
+}
+
+/** 找离目标音高最近的采样。采样每三个半音一个，误差最多 1.5 个半音。 */
+function nearestSample(pool: SamplePool, midi: number): [number, AudioBuffer] {
+  let best = pool[0]!
+  let bestDistance = Math.abs(best[0] - midi)
+  for (const entry of pool) {
+    const distance = Math.abs(entry[0] - midi)
+    if (distance < bestDistance) {
+      best = entry
+      bestDistance = distance
+    }
+  }
+  return best
+}
+
+export interface PlayOptions {
+  instrumentId?: string
+  /** 总音量 0–1 */
+  volume?: number
+}
+
+/**
+ * 用指定乐器弹一段音符。音色没加载完就返回，内部等加载完再排程；
+ * 调 stop() 可以随时取消。
+ */
+export function playInstrument(
+  notes: readonly RawNote[],
+  options: PlayOptions = {},
+): InstrumentPlayback {
+  const instrumentId = options.instrumentId ?? DEFAULT_INSTRUMENT_ID
+  const volume = options.volume ?? 0.55
+  const ctx = getContext()
+  void ctx.resume()
+
+  let stopped = false
+  let sources: AudioBufferSourceNode[] = []
+
+  const ready = loadInstrument(instrumentId)
+    .then((pool) => {
+      if (stopped) return
+      const startAt = ctx.currentTime + 0.08
+      for (const note of notes) {
+        const [sampleMidi, buffer] = nearestSample(pool, note.midi)
+        const source = ctx.createBufferSource()
+        source.buffer = buffer
+        source.playbackRate.value = 2 ** ((note.midi - sampleMidi) / 12)
+
+        // 采样自带衰减，这里只补一个极短起音，避免爆音
+        const gain = ctx.createGain()
+        const peak = Math.min(note.amplitude + 0.35, 1) * volume
+        gain.gain.setValueAtTime(0, startAt + note.startSeconds)
+        gain.gain.linearRampToValueAtTime(peak, startAt + note.startSeconds + 0.008)
+
+        source.connect(gain)
+        gain.connect(ctx.destination)
+        source.start(startAt + note.startSeconds)
+        source.stop(startAt + note.startSeconds + Math.max(note.durSeconds, 0.12) + 0.4)
+        sources.push(source)
+      }
+    })
+    .catch((error: unknown) => {
+      throw error instanceof Error ? error : new Error(String(error))
+    })
+
+  return {
+    cached: cache.has(instrumentId),
+    ready,
+    stop: () => {
+      stopped = true
+      for (const source of sources) {
+        try {
+          source.stop()
+        } catch {
+          // 已经停过的再 stop 会抛，忽略
+        }
+        source.disconnect()
+      }
+      sources = []
+    },
+  }
+}

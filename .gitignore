@@ -33,3 +33,7 @@ Thumbs.db
 
 # 外部评测数据集：体积大、不随应用分发（PLAN 5.4）。用 scripts/bench/fetch-vocadito.mjs 取
 data/
+
+# 乐器音色：十二种合计约 29 MB，不进版本库。
+# 取法：node scripts/fetch-instruments.mjs
+public/instruments/*.js

@@ -16,7 +16,8 @@
     "test:watch": "vitest",
     "test:e2e": "playwright test",
     "bench:fixtures": "node scripts/bench/make-fixtures.mjs",
-    "sync:model": "node scripts/bench/sync-model.mjs"
+    "sync:model": "node scripts/bench/sync-model.mjs",
+    "fetch:instruments": "node scripts/fetch-instruments.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",

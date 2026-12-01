@@ -60,6 +60,14 @@ M0 期间的验证页就是 `pnpm dev` 打开的第一个页面：选一段音�
 
 合成测试音可以随时重新生成（`pnpm bench:fixtures`），升级转谱引擎后记得同步模型（`pnpm sync:model`）。
 
+**乐器音色不在仓库里**——十二种各 2–3 MB，合计约 29 MB，由脚本按需取：
+
+```sh
+pnpm fetch:instruments   # 缺哪个补哪个，--force 全部重下
+```
+
+音色来自 [gleitz/midi-js-soundfonts](https://github.com/gleitz/midi-js-soundfonts) 的 FluidR3_GM 音源（CC BY 3.0，须署名）。
+
 ## 文档
 
 - [调研报告](docs/RESEARCH.md)：同类产品、可用的开源项目、技术路线与许可证要点

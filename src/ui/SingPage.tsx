@@ -22,11 +22,15 @@ import {
 } from '@audio/instruments'
 import { transcribeAudioBuffer, warmup } from '@transcribe/basicPitch'
 import {
-  addClip,
+  appendSource,
   clearProject,
+  countClips,
+  findTrackBySource,
   loadProject,
-  type ProjectClip,
-  type ProjectFileV1,
+  updateSource,
+  updateTrack,
+  type ProjectFileV2,
+  type ProjectSource,
 } from '@storage/projectStore'
 import { PitchTimeline } from './PitchTimeline'
 import { WaveformNotes } from './WaveformNotes'
@@ -46,7 +50,7 @@ export function SingPage(): React.JSX.Element {
   const [pitchTrack, setPitchTrack] = useState<PitchTrack | null>(null)
   const [engineReady, setEngineReady] = useState(false)
   const [silentWarning, setSilentWarning] = useState(false)
-  const [project, setProject] = useState<ProjectFileV1 | null>(null)
+  const [project, setProject] = useState<ProjectFileV2 | null>(null)
   const [sensitivity, setSensitivity] = useState(0.5)
   const [instrumentId, setInstrumentId] = useState(DEFAULT_INSTRUMENT_ID)
 
@@ -92,7 +96,7 @@ export function SingPage(): React.JSX.Element {
       if (!active) return
       setProject(file)
 
-      const latest = file?.clips[file.clips.length - 1]
+      const latest = file?.sources[file.sources.length - 1]
       if (latest === undefined) return
 
       setNotes(latest.notes)
@@ -106,7 +110,8 @@ export function SingPage(): React.JSX.Element {
       lastBlobRef.current = latest.audio
       currentClipIdRef.current = latest.id
 
-      const restoredInstrument = latest.instrumentId ?? DEFAULT_INSTRUMENT_ID
+      const ownerTrack = findTrackBySource(file, latest.id)
+      const restoredInstrument = ownerTrack?.instrumentId ?? DEFAULT_INSTRUMENT_ID
       setInstrumentId(restoredInstrument)
       instrumentIdRef.current = restoredInstrument
 
@@ -176,22 +181,30 @@ export function SingPage(): React.JSX.Element {
       const id = clipId ?? crypto.randomUUID()
       currentClipIdRef.current = id
       try {
-        const clip: ProjectClip = {
-          id,
-          createdAt: Date.now(),
-          durationSec: decoded.duration,
-          audio: blob,
-          audioType: blob.type,
-          notes: result.notes,
-          sensitivity: usedSensitivity,
-          instrumentId: instrumentIdRef.current,
-          transcribe: {
-            rawCount: result.rawCount,
-            inferenceMs: result.inferenceMs,
-            backend: result.engine.backend,
-          },
+        const existing = await loadProject()
+        const isRetake = existing?.sources.some((item) => item.id === id) ?? false
+        if (isRetake) {
+          // 重转复用同一个录音 id：只换音符，不再新建轨道
+          setProject(
+            await updateSource(id, { notes: result.notes, sensitivity: usedSensitivity }),
+          )
+        } else {
+          const source: ProjectSource = {
+            id,
+            createdAt: Date.now(),
+            durationSec: decoded.duration,
+            audio: blob,
+            audioType: blob.type,
+            notes: result.notes,
+            sensitivity: usedSensitivity,
+            transcribe: {
+              rawCount: result.rawCount,
+              inferenceMs: result.inferenceMs,
+              backend: result.engine.backend,
+            },
+          }
+          setProject(await appendSource(source, { instrumentId: instrumentIdRef.current }))
         }
-        setProject(await addClip(clip))
       } catch {
         // 存不进去也得让人听见，忽略
       }
@@ -258,14 +271,14 @@ export function SingPage(): React.JSX.Element {
         return
       }
 
-      // 选择必须落进工程，否则一刷新就退回默认音色
+      // 选择必须落进工程，否则一刷新就退回默认音色。v2 里音色属于轨道。
       const clipId = currentClipIdRef.current
       if (clipId !== null) {
         void (async () => {
           const file = await loadProject()
-          const existing = file?.clips.find((item) => item.id === clipId)
-          if (existing === undefined) return
-          setProject(await addClip({ ...existing, instrumentId: id }))
+          const owner = findTrackBySource(file, clipId)
+          if (owner === undefined) return
+          setProject(await updateTrack(owner.id, { instrumentId: id }))
         })()
       }
 
@@ -572,10 +585,10 @@ export function SingPage(): React.JSX.Element {
         <a href="#/debug">高级信息</a>
         <span>·</span>
         <a href="#/bench">基准集录制</a>
-        {project !== null && project.clips.length > 0 && (
+        {project !== null && countClips(project) > 0 && (
           <>
             <span>·</span>
-            <span data-testid="sing-project-count">工程 {project.clips.length} 段</span>
+            <span data-testid="sing-project-count">工程 {countClips(project)} 段</span>
             <button className="sing-link-button" onClick={handleClearProject}>
               清空
             </button>

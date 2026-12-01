@@ -1,0 +1,433 @@
+/**
+ * 时间轴上的一条轨道，以及轨道里的片段块。
+ *
+ * 片段块是「自由排版」的落点：按住拖动改位置，拖到哪就在哪。
+ * 但拖动过程中不写库，松手才提交——每移动 1px 就写一次 IndexedDB
+ * 会让拖动卡成幻灯片。
+ */
+import { useCallback, useRef, useState } from 'react'
+import { clampStartSec, snapSec, type Track, type TrackClip } from '@core/timeline'
+import type { ProjectSource } from '@storage/projectStore'
+
+/** 轨头宽度，px。时间刻度尺要从这里开始对齐 */
+export const TRACK_HEAD_WIDTH = 118
+/** 每条轨的高度，px */
+export const TRACK_HEIGHT = 58
+
+export interface TrackLaneProps {
+  track: Track
+  sources: ReadonlyMap<string, ProjectSource>
+  pxPerSec: number
+  /** 轨道序号，用来轮换片段颜色 */
+  index: number
+  selectedClipId: string | null
+  onSelectClip: (clipId: string | null) => void
+  onSelectTrack: (trackId: string) => void
+  onMoveClip: (clipId: string, startSec: number) => void
+  onResizeClip: (clipId: string, durationSec: number) => void
+  onDuplicateClip: (clipId: string) => void
+  onRemoveClip: (clipId: string) => void
+  onToggleMute: (muted: boolean) => void
+  onRemoveTrack: () => void
+}
+
+export function TrackLane(props: TrackLaneProps): React.JSX.Element {
+  const {
+    track,
+    sources,
+    pxPerSec,
+    index,
+    selectedClipId,
+    onSelectClip,
+    onSelectTrack,
+    onMoveClip,
+    onResizeClip,
+    onDuplicateClip,
+    onRemoveClip,
+    onToggleMute,
+    onRemoveTrack,
+  } = props
+
+  const instrument = track.instrumentId
+
+  return (
+    <div className="tl-row" style={{ height: TRACK_HEIGHT }} data-testid="track-row">
+      <div
+        className={`tl-head${track.muted ? ' muted' : ''}`}
+        style={{ width: TRACK_HEAD_WIDTH }}
+        onClick={() => onSelectTrack(track.id)}
+      >
+        <div className="tl-head-top">
+          <span className="tl-name" title={track.name}>
+            {track.name}
+          </span>
+          <button
+            className="tl-icon"
+            onClick={(event) => {
+              event.stopPropagation()
+              onToggleMute(!track.muted)
+            }}
+            data-testid="track-mute"
+            aria-pressed={track.muted}
+            title={track.muted ? '取消静音' : '静音'}
+          >
+            {track.muted ? '静' : '响'}
+          </button>
+        </div>
+        <div className="tl-head-bottom">
+          <span className="tl-inst">{instrumentName(instrument)}</span>
+          <button
+            className="tl-icon tl-icon-warn"
+            onClick={(event) => {
+              event.stopPropagation()
+              onRemoveTrack()
+            }}
+            data-testid="track-remove"
+            title="删掉这条轨"
+          >
+            ×
+          </button>
+        </div>
+      </div>
+
+      <div
+        className="tl-lane"
+        style={{ width: `${Math.max(props.pxPerSec * 30, 320)}px` }}
+        onClick={() => {
+          onSelectClip(null)
+          onSelectTrack(track.id)
+        }}
+      >
+        {track.clips.map((clip) => {
+          const source = sources.get(clip.sourceId)
+          return (
+            <ClipBlock
+              key={clip.id}
+              clip={clip}
+              source={source}
+              pxPerSec={pxPerSec}
+              index={index}
+              selected={clip.id === selectedClipId}
+              onSelect={() => {
+                onSelectClip(clip.id)
+                onSelectTrack(track.id)
+              }}
+              onMove={(startSec) => onMoveClip(clip.id, startSec)}
+              onResize={(durationSec) => onResizeClip(clip.id, durationSec)}
+              onDuplicate={() => onDuplicateClip(clip.id)}
+              onRemove={() => onRemoveClip(clip.id)}
+            />
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+interface ClipBlockProps {
+  clip: TrackClip
+  source: ProjectSource | undefined
+  pxPerSec: number
+  index: number
+  selected: boolean
+  onSelect: () => void
+  onMove: (startSec: number) => void
+  onResize: (durationSec: number) => void
+  onDuplicate: () => void
+  onRemove: () => void
+}
+
+function ClipBlock(props: ClipBlockProps): React.JSX.Element {
+  const { clip, source, pxPerSec, index, selected, onSelect, onMove, onResize, onDuplicate, onRemove } =
+    props
+
+  /** 拖动期间的临时位置。null 表示没在拖，用 clip.startSec */
+  const [dragStart, setDragStart] = useState<number | null>(null)
+  /** 拉伸期间的临时长度 */
+  const [dragDuration, setDragDuration] = useState<number | null>(null)
+  const dragRef = useRef<{ pointerId: number; originX: number; originStart: number } | null>(null)
+  const resizeRef = useRef<{ pointerId: number; originX: number; originDuration: number } | null>(
+    null,
+  )
+  const movedRef = useRef(false)
+
+  const shownStart = dragStart ?? clip.startSec
+  const shownDuration = dragDuration ?? clip.durationSec
+  const width = Math.max(shownDuration * pxPerSec, 18)
+
+  /** 右边缘拉伸：比原录音长就自动循环，这是「一段旋律重复四遍」的做法 */
+  const handleResizeDown = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) return
+      event.stopPropagation()
+      onSelect()
+      resizeRef.current = {
+        pointerId: event.pointerId,
+        originX: event.clientX,
+        originDuration: clip.durationSec,
+      }
+      event.currentTarget.setPointerCapture(event.pointerId)
+    },
+    [clip.durationSec, onSelect],
+  )
+
+  const handleResizeMove = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      const resize = resizeRef.current
+      if (resize === null || resize.pointerId !== event.pointerId) return
+      const deltaSec = (event.clientX - resize.originX) / pxPerSec
+      const next = snapSec(resize.originDuration + deltaSec)
+      setDragDuration(Math.max(next, 0.5))
+    },
+    [pxPerSec],
+  )
+
+  const finishResize = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      const resize = resizeRef.current
+      if (resize === null || resize.pointerId !== event.pointerId) return
+      resizeRef.current = null
+      try {
+        event.currentTarget.releasePointerCapture(event.pointerId)
+      } catch {
+        // 已释放
+      }
+      if (dragDuration !== null && Math.abs(dragDuration - clip.durationSec) > 1e-6) {
+        onResize(dragDuration)
+      }
+      setDragDuration(null)
+    },
+    [clip.durationSec, dragDuration, onResize],
+  )
+
+  const handlePointerDown = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) return
+      event.stopPropagation()
+      onSelect()
+      dragRef.current = {
+        pointerId: event.pointerId,
+        originX: event.clientX,
+        originStart: clip.startSec,
+      }
+      movedRef.current = false
+      event.currentTarget.setPointerCapture(event.pointerId)
+    },
+    [clip.startSec, onSelect],
+  )
+
+  const handlePointerMove = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      const drag = dragRef.current
+      if (drag === null || drag.pointerId !== event.pointerId) return
+      const deltaSec = (event.clientX - drag.originX) / pxPerSec
+      if (Math.abs(event.clientX - drag.originX) > 3) movedRef.current = true
+      setDragStart(clampStartSec(snapSec(drag.originStart + deltaSec)))
+    },
+    [pxPerSec],
+  )
+
+  const finishDrag = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      const drag = dragRef.current
+      if (drag === null || drag.pointerId !== event.pointerId) return
+      dragRef.current = null
+      try {
+        event.currentTarget.releasePointerCapture(event.pointerId)
+      } catch {
+        // 已经释放过就算了
+      }
+      if (dragStart !== null && Math.abs(dragStart - clip.startSec) > 1e-6) {
+        onMove(dragStart)
+      }
+      setDragStart(null)
+    },
+    [clip.startSec, dragStart, onMove],
+  )
+
+  // 拖过之后指针抬起会被当成点击，这里挡掉，免得选中的同时弹出菜单
+  const handleClick = useCallback(
+    (event: React.MouseEvent<HTMLDivElement>) => {
+      event.stopPropagation()
+      if (movedRef.current) {
+        movedRef.current = false
+        return
+      }
+      onSelect()
+    },
+    [onSelect],
+  )
+
+  const rounds = Math.max(1, Math.ceil(shownDuration / Math.max(source?.durationSec ?? 1, 0.001)))
+
+  return (
+    <div
+      className={`tl-clip color-${index % 5}${selected ? ' selected' : ''}${dragStart !== null ? ' dragging' : ''}`}
+      style={{ left: `${shownStart * pxPerSec}px`, width: `${width}px` }}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={finishDrag}
+      onPointerCancel={finishDrag}
+      onClick={handleClick}
+      data-testid="clip-block"
+      data-clip-id={clip.id}
+      data-start-sec={shownStart.toFixed(2)}
+      data-duration-sec={shownDuration.toFixed(2)}
+      role="button"
+      tabIndex={0}
+      aria-label={`片段，第 ${shownStart.toFixed(1)} 秒开始`}
+    >
+      {source !== undefined && (
+        <ClipNotes
+          notes={source.notes}
+          sourceDuration={source.durationSec}
+          rounds={rounds}
+          width={width}
+          height={TRACK_HEIGHT - 22}
+          loopWidth={source.durationSec * pxPerSec}
+        />
+      )}
+      <span className="tl-clip-label">{shownDuration.toFixed(1)}s</span>
+
+      <div
+        className="tl-clip-resize"
+        onPointerDown={handleResizeDown}
+        onPointerMove={handleResizeMove}
+        onPointerUp={finishResize}
+        onPointerCancel={finishResize}
+        data-testid="clip-resize"
+        title="拖我拉长，超出的部分会自动重复"
+        aria-label="拉长片段"
+      />
+
+      {selected && (
+        <div className="tl-clip-menu" onPointerDown={(event) => event.stopPropagation()}>
+          <button
+            onClick={(event) => {
+              event.stopPropagation()
+              onDuplicate()
+            }}
+            data-testid="clip-duplicate"
+            title="复制一份接在后面"
+          >
+            复制
+          </button>
+          <button
+            className="danger"
+            onClick={(event) => {
+              event.stopPropagation()
+              onRemove()
+            }}
+            data-testid="clip-remove"
+            title="删掉这块"
+          >
+            删除
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** 片段里的音符缩略图。只画轮廓，够看出「这块是什么形状」就行。 */
+function ClipNotes(props: {
+  notes: ProjectSource['notes']
+  sourceDuration: number
+  rounds: number
+  width: number
+  height: number
+  loopWidth: number
+}): React.JSX.Element | null {
+  const { notes, sourceDuration, rounds, width, height, loopWidth } = props
+  if (notes.length === 0) return null
+
+  let minMidi = 127
+  let maxMidi = 0
+  for (const note of notes) {
+    if (note.midi < minMidi) minMidi = note.midi
+    if (note.midi > maxMidi) maxMidi = note.midi
+  }
+  // 只有一两个音时把范围撑开，不然一条线贴边看不出高低
+  if (maxMidi - minMidi < 4) {
+    minMidi -= 2
+    maxMidi += 2
+  }
+  const span = maxMidi - minMidi
+
+  const bars: Array<{ x: number; y: number; w: number; h: number }> = []
+  for (let round = 0; round < rounds; round += 1) {
+    const offset = round * loopWidth
+    for (const note of notes) {
+      const x = offset + (note.startSeconds / sourceDuration) * loopWidth
+      if (x > width) continue
+      const barWidth = Math.max((note.durSeconds / sourceDuration) * loopWidth, 2)
+      const y = height - ((note.midi - minMidi) / span) * height
+      bars.push({
+        x,
+        y: Math.min(Math.max(y, 2), height - 2),
+        w: Math.min(barWidth, width - x),
+        h: 2.5,
+      })
+    }
+  }
+
+  return (
+    <svg className="tl-clip-notes" width={width} height={height} aria-hidden="true">
+      {bars.map((bar, i) => (
+        <rect
+          key={i}
+          x={bar.x}
+          y={bar.y}
+          width={bar.w}
+          height={bar.h}
+          rx={1}
+          opacity={0.75}
+        />
+      ))}
+    </svg>
+  )
+}
+
+/** 音色显示名。UI 层不该 import instruments 的具体表，但这里只要一个名字。 */
+function instrumentName(id: string): string {
+  const map: Record<string, string> = {
+    acoustic_grand_piano: '钢琴',
+    orchestral_harp: '竖琴',
+    acoustic_guitar_steel: '木吉他',
+    electric_guitar_clean: '电吉他',
+    brass_section: '铜管',
+    string_ensemble_1: '弦乐',
+    electric_piano_1: '电钢琴',
+    music_box: '音乐盒',
+    pad_2_warm: '合成器',
+    flute: '长笛',
+    koto: '古筝',
+    acoustic_bass: '贝斯',
+  }
+  return map[id] ?? '钢琴'
+}
+
+/** 时间刻度尺。整秒带数字，半秒只有短刻度。 */
+export function TimelineRuler(props: {
+  durationSec: number
+  pxPerSec: number
+  width: number
+}): React.JSX.Element {
+  const { durationSec, pxPerSec, width } = props
+  const marks: Array<{ sec: number; label: string | null }> = []
+  const step = pxPerSec >= 60 ? 1 : pxPerSec >= 30 ? 2 : 5
+  const total = Math.max(Math.ceil(durationSec / step) * step, step * 4)
+  for (let sec = 0; sec <= total; sec += step) {
+    marks.push({ sec, label: `${sec}s` })
+  }
+
+  return (
+    <div className="tl-ruler" style={{ width: `${width}px` }} data-testid="timeline-ruler">
+      {marks.map((mark) => (
+        <span key={mark.sec} className="tl-mark" style={{ left: `${mark.sec * pxPerSec}px` }}>
+          {mark.label}
+        </span>
+      ))}
+    </div>
+  )
+}

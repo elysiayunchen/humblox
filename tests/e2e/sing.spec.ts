@@ -13,7 +13,7 @@ test('首屏干净、点一下能哼、哼完听到钢琴、能再来一段', as
   const errors: string[] = []
   page.on('pageerror', (err) => errors.push(err.message))
 
-  await page.goto('/')
+  await page.goto('/#/sing')
   await expect(page.getByTestId('sing-button')).toBeVisible()
 
   // P6：首屏按钮不超过 5 个
@@ -67,7 +67,7 @@ test('调试台仍在 #/debug 可访问', async ({ page }) => {
 test('换音色：点一下换掉，刷新后还记得', async ({ page }) => {
   test.setTimeout(240_000)
 
-  await page.goto('/')
+  await page.goto('/#/sing')
   await page.getByTestId('sing-button').click()
   await page.waitForTimeout(2200)
   await page.getByTestId('sing-button').click()
@@ -98,7 +98,7 @@ test('换音色：点一下换掉，刷新后还记得', async ({ page }) => {
 test('灵敏度滑杆：拖动后重新转谱，工程段数不增加', async ({ page }) => {
   test.setTimeout(240_000)
 
-  await page.goto('/')
+  await page.goto('/#/sing')
   await page.getByTestId('sing-button').click()
   await page.waitForTimeout(2200)
   await page.getByTestId('sing-button').click()
@@ -128,7 +128,7 @@ test('灵敏度滑杆：拖动后重新转谱，工程段数不增加', async ({
 test('工程文件：录完刷新，内容还在', async ({ page }) => {
   test.setTimeout(240_000)
 
-  await page.goto('/')
+  await page.goto('/#/sing')
   await expect(page.getByTestId('sing-button')).toBeVisible()
 
   await page.getByTestId('sing-button').click()

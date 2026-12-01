@@ -69,6 +69,16 @@ function getContext(): AudioContext {
   return sharedContext
 }
 
+/**
+ * 给多轨调度用。多条轨道必须在同一个 AudioContext 上排程才能对齐，
+ * 各自 new 一个会有几十毫秒的相位差，听感上是「糊」。
+ */
+export function audioContext(): AudioContext {
+  const ctx = getContext()
+  void ctx.resume()
+  return ctx
+}
+
 /** 音名转 MIDI。C4 = 60，A4 = 69。 */
 function noteNameToMidi(name: string): number | null {
   const match = /^([A-G]#?)(-?\d+)$/.exec(name)
@@ -176,6 +186,12 @@ export interface PlayOptions {
   instrumentId?: string
   /** 总音量 0–1 */
   volume?: number
+  /**
+   * 绝对起点（AudioContext 时间轴上的时刻）。
+   * 多轨播放时由调度器统一算一次传进来，保证各轨对齐；
+   * 不传就按「现在 + 80ms」走，单轨播放够用。
+   */
+  startAtCtxSec?: number
 }
 
 /**
@@ -197,7 +213,13 @@ export function playInstrument(
   const ready = loadInstrument(instrumentId)
     .then((pool) => {
       if (stopped) return
-      const startAt = ctx.currentTime + 0.08
+      // 调度器给的绝对起点如果已经过期（音色加载太久），退回「现在 + 80ms」，
+      // 不然整段会被塞到已经过去的时间点上，听起来是半截
+      const requested = options.startAtCtxSec
+      const startAt =
+        requested !== undefined && requested > ctx.currentTime + 0.01
+          ? requested
+          : ctx.currentTime + 0.08
       for (const note of notes) {
         const [sampleMidi, buffer] = nearestSample(pool, note.midi)
         const source = ctx.createBufferSource()

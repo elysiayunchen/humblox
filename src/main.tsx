@@ -3,11 +3,14 @@ import { createRoot } from 'react-dom/client'
 import { App } from '@ui/App'
 import { BenchPage } from '@ui/BenchPage'
 import { SingPage } from '@ui/SingPage'
+import { StudioPage } from '@ui/StudioPage'
 import '@ui/styles.css'
+import '@ui/studio.css'
 
 /**
- * 三个页面，用 hash 切换：
- * - 默认 → 哼唱台（产品门面）
+ * 四个页面，用 hash 切换：
+ * - 默认 → 工作台（多轨时间轴，产品主界面）
+ * - #/sing → 极简模式（一个按钮，只想哼一段不想拼的时候用）
  * - #/debug → M0 调试台（指标、设备、自检，排查时才用）
  * - #/bench → 基准集录制
  * 这点规模不值得引路由库。
@@ -23,7 +26,8 @@ function Root(): React.JSX.Element {
 
   if (hash === '#/bench') return <BenchPage />
   if (hash === '#/debug') return <App />
-  return <SingPage />
+  if (hash === '#/sing') return <SingPage />
+  return <StudioPage />
 }
 
 const rootElement = document.getElementById('root')

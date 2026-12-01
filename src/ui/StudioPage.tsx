@@ -1,0 +1,684 @@
+/**
+ * 工作台：多轨时间轴。
+ *
+ * 这是 humblox 的主界面。和 SingPage（一次哼一段的极简入口）的区别：
+ * 这里是**拼**的地方——哼出来的每一段变成时间轴上一块积木，
+ * 可以拖动、复制、拉长循环，每条轨可以换不同音色。
+ *
+ * 三条设计约束：
+ * - P3：界面上不出现调性、音阶、BPM、小节这些词。轨道叫「主旋律/和声/低音」，
+ *   音色按心情分组，时间轴只有秒。
+ * - P5：原始录音永存。拖来拖去只是改片段的位置，音频本身不动。
+ * - P6：主操作只有「播」和「录」两个，音色面板默认收起。
+ */
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { clampStartSec, snapSec, timelineDurationSec, type Track } from '@core/timeline'
+import { createAudioMonitor, type AudioMonitor } from '@audio/audioMonitor'
+import { createPitchTrack, type PitchTrack } from '@audio/pitchTrack'
+import { describeMicError, isEmbeddedWebView, openMicrophone } from '@audio/microphone'
+import {
+  DEFAULT_INSTRUMENT_ID,
+  INSTRUMENTS,
+  findInstrument,
+  isInstrumentLoaded,
+} from '@audio/instruments'
+import { playTimeline, type TimelinePlayback } from '@audio/timelinePlayback'
+import { transcribeAudioBuffer, warmup } from '@transcribe/basicPitch'
+import {
+  appendSource,
+  clearProject,
+  countClips,
+  duplicateClip as duplicateClipInStore,
+  emptyProject,
+  loadProject,
+  removeClip as removeClipInStore,
+  removeTrack,
+  sourceMap,
+  updateClip,
+  updateTrack,
+  type ProjectFileV2,
+  type ProjectSource,
+} from '@storage/projectStore'
+import { PitchTimeline } from './PitchTimeline'
+import { TRACK_HEAD_WIDTH, TRACK_HEIGHT, TimelineRuler, TrackLane } from './TrackLane'
+
+type Stage = 'idle' | 'recording' | 'working'
+
+/** 录到这么久自动停 */
+const AUTO_STOP_SEC = 20
+/** 每秒多少像素。放大一点才看得清音符，太密了就横向滚 */
+const PX_PER_SEC = 46
+
+export function StudioPage(): React.JSX.Element {
+  const [project, setProject] = useState<ProjectFileV2 | null>(null)
+  const [stage, setStage] = useState<Stage>('idle')
+  const [message, setMessage] = useState('')
+  const [recordSec, setRecordSec] = useState(0)
+  const [peakLevel, setPeakLevel] = useState(0)
+  const [pitchTrack, setPitchTrack] = useState<PitchTrack | null>(null)
+  const [playing, setPlaying] = useState(false)
+  const [selectedTrackId, setSelectedTrackId] = useState<string | null>(null)
+  const [selectedClipId, setSelectedClipId] = useState<string | null>(null)
+  const [instrumentId, setInstrumentId] = useState(DEFAULT_INSTRUMENT_ID)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [sensitivity, setSensitivity] = useState(0.5)
+  const [silentWarning, setSilentWarning] = useState(false)
+  const [engineReady, setEngineReady] = useState(false)
+
+  const recorderRef = useRef<MediaRecorder | null>(null)
+  const chunksRef = useRef<Blob[]>([])
+  const monitorRef = useRef<AudioMonitor | null>(null)
+  const pitchTrackRef = useRef<PitchTrack | null>(null)
+  const tickerRef = useRef<number | null>(null)
+  const autoStopRef = useRef<number | null>(null)
+  const startedAtRef = useRef(0)
+  /** 整段录音的峰值保持。时实读 audioMonitor.peak() 拿到的是瞬时值，
+   *  刚好落在过零点就会被判成「没收到声音」，误报就是这么来的。 */
+  const peakHoldRef = useRef(0)
+  const playbackRef = useRef<TimelinePlayback | null>(null)
+  const rafRef = useRef<number | null>(null)
+  const playheadRef = useRef<HTMLDivElement | null>(null)
+  const pxPerSecRef = useRef(PX_PER_SEC)
+  const instrumentIdRef = useRef(DEFAULT_INSTRUMENT_ID)
+  const sensitivityRef = useRef(0.5)
+  const projectRef = useRef<ProjectFileV2 | null>(null)
+
+  projectRef.current = project
+
+  useEffect(() => {
+    void warmup().then(
+      () => setEngineReady(true),
+      () => setEngineReady(true),
+    )
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    void loadProject().then((file) => {
+      if (!active) return
+      setProject(file)
+      const lastTrack = file?.tracks[file.tracks.length - 1]
+      if (lastTrack !== undefined) {
+        setSelectedTrackId(lastTrack.id)
+        setInstrumentId(lastTrack.instrumentId)
+        instrumentIdRef.current = lastTrack.instrumentId
+      }
+    })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      stopTicker()
+      stopMonitor()
+      playbackRef.current?.stop()
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current)
+    }
+  }, [])
+
+  const stopTicker = useCallback(() => {
+    if (tickerRef.current !== null) {
+      window.clearInterval(tickerRef.current)
+      tickerRef.current = null
+    }
+    if (autoStopRef.current !== null) {
+      window.clearTimeout(autoStopRef.current)
+      autoStopRef.current = null
+    }
+  }, [])
+
+  const stopMonitor = useCallback(() => {
+    monitorRef.current?.stop()
+    monitorRef.current = null
+    stopTicker()
+  }, [stopTicker])
+
+  /** 播放头：每帧直接改 DOM，不走 React，不然整条时间轴跟着重渲染会掉帧。 */
+  const startPlayheadLoop = useCallback(() => {
+    if (rafRef.current !== null) cancelAnimationFrame(rafRef.current)
+    const tick = (): void => {
+      const playback = playbackRef.current
+      if (playback === null) return
+      const position = playback.positionSec()
+      if (playheadRef.current !== null) {
+        playheadRef.current.style.transform = `translateX(${position * pxPerSecRef.current}px)`
+      }
+      if (!playback.isPlaying()) {
+        setPlaying(false)
+        playbackRef.current = null
+        setMessage('播完了。拖一拖积木，或者再哼一段。')
+        return
+      }
+      rafRef.current = requestAnimationFrame(tick)
+    }
+    rafRef.current = requestAnimationFrame(tick)
+  }, [])
+
+  const stopPlayback = useCallback(() => {
+    playbackRef.current?.stop()
+    playbackRef.current = null
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current)
+      rafRef.current = null
+    }
+    if (playheadRef.current !== null) {
+      playheadRef.current.style.transform = 'translateX(0px)'
+    }
+    setPlaying(false)
+  }, [])
+
+  const playAll = useCallback(() => {
+    const file = projectRef.current
+    if (file === null || file.tracks.length === 0) {
+      setMessage('还没有声音，先哼一段。')
+      return
+    }
+    stopPlayback()
+    const playback = playTimeline(file.tracks, sourceMap(file.sources))
+    if (playback.durationSec <= 0) {
+      setMessage('时间轴上还没有内容。')
+      return
+    }
+    playbackRef.current = playback
+    setPlaying(true)
+    setMessage('播放中')
+    startPlayheadLoop()
+    void playback.ready
+      .then(() => {
+        const names = playback.instrumentIds
+          .map((id) => findInstrument(id)?.name ?? id)
+          .join('、')
+        setMessage(`播放中 · ${names}`)
+      })
+      .catch((error: unknown) => {
+        setPlaying(false)
+        setMessage(`音色加载失败：${error instanceof Error ? error.message : String(error)}`)
+      })
+  }, [startPlayheadLoop, stopPlayback])
+
+  const runTranscribe = useCallback(async (blob: Blob) => {
+    setStage('working')
+    setMessage('正在听懂你哼的旋律……')
+    try {
+      const data = await blob.arrayBuffer()
+      const decodeCtx = new AudioContext()
+      let decoded: AudioBuffer
+      try {
+        decoded = await decodeCtx.decodeAudioData(data)
+      } finally {
+        void decodeCtx.close()
+      }
+
+      const result = await transcribeAudioBuffer(decoded, undefined, {
+        sensitivity: sensitivityRef.current,
+      })
+
+      if (result.notes.length === 0) {
+        setStage('idle')
+        setMessage('没听出旋律。把灵敏度往右拉一点，或者再哼一次。')
+        return
+      }
+
+      const source: ProjectSource = {
+        id: crypto.randomUUID(),
+        createdAt: Date.now(),
+        durationSec: decoded.duration,
+        audio: blob,
+        audioType: blob.type,
+        notes: result.notes,
+        sensitivity: sensitivityRef.current,
+        transcribe: {
+          rawCount: result.rawCount,
+          inferenceMs: result.inferenceMs,
+          backend: result.engine.backend,
+        },
+      }
+
+      const next = await appendSource(source, { instrumentId: instrumentIdRef.current })
+      setProject(next)
+      const added = next.tracks[next.tracks.length - 1]
+      if (added !== undefined) setSelectedTrackId(added.id)
+      setStage('idle')
+      setMessage(`${result.notes.length} 个音，已摆到「${added?.name ?? '新轨道'}」上`)
+
+      // 录完立刻播整首——这是「哼、听、拼」里「听」的那一步
+      const playback = playTimeline(next.tracks, sourceMap(next.sources))
+      playbackRef.current?.stop()
+      playbackRef.current = playback
+      setPlaying(true)
+      startPlayheadLoop()
+      void playback.ready.catch(() => {
+        setPlaying(false)
+      })
+    } catch (error) {
+      setStage('idle')
+      setMessage(error instanceof Error ? error.message : String(error))
+    }
+  }, [startPlayheadLoop])
+
+  const startRecording = useCallback(async () => {
+    setSilentWarning(false)
+    setMessage('')
+    stopPlayback()
+    try {
+      const stream = await openMicrophone()
+      const recorder = new MediaRecorder(stream)
+      recorderRef.current = recorder
+      chunksRef.current = []
+      startedAtRef.current = performance.now()
+
+      const audioMonitor = createAudioMonitor(stream)
+      monitorRef.current = audioMonitor
+      setPeakLevel(0)
+
+      const track = createPitchTrack()
+      pitchTrackRef.current = track
+      setPitchTrack(track)
+
+      peakHoldRef.current = 0
+      tickerRef.current = window.setInterval(() => {
+        const sec = (performance.now() - startedAtRef.current) / 1000
+        setRecordSec(sec)
+        const peak = audioMonitor.peak()
+        if (peak > peakHoldRef.current) peakHoldRef.current = peak
+        setPeakLevel(peakHoldRef.current)
+        const pitch = audioMonitor.pitch()
+        track.push(sec, pitch === null ? null : pitch.hz)
+      }, 100)
+
+      autoStopRef.current = window.setTimeout(() => recorder.stop(), AUTO_STOP_SEC * 1000)
+
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) chunksRef.current.push(event.data)
+      }
+
+      recorder.onstop = () => {
+        const recordedSec = (performance.now() - startedAtRef.current) / 1000
+        // 用峰值保持，不用瞬时值
+        const finalPeak = peakHoldRef.current
+        stopMonitor()
+        for (const item of stream.getTracks()) item.stop()
+        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' })
+
+        if (blob.size === 0 || recordedSec < 0.4) {
+          setStage('idle')
+          setMessage('刚才太短了，再哼长一点。')
+          return
+        }
+        if (finalPeak < 0.002) setSilentWarning(true)
+        void runTranscribe(blob)
+      }
+
+      recorder.start()
+      setStage('recording')
+      setRecordSec(0)
+    } catch (error) {
+      stopMonitor()
+      setStage('idle')
+      setMessage(describeMicError(error))
+    }
+  }, [runTranscribe, stopMonitor, stopPlayback])
+
+  const handleMainButton = useCallback(() => {
+    if (stage === 'recording') {
+      recorderRef.current?.stop()
+      return
+    }
+    if (stage === 'working') return
+    void startRecording()
+  }, [stage, startRecording])
+
+  /* ---------- 工程编辑 ---------- */
+
+  /**
+   * 拖动松手后立刻在本地把位置定下来，再异步写库。
+   * 只等写库的话，中间那一下会闪回原位——因为 ClipBlock 的临时位置已经清了，
+   * 而工程对象还是旧的。
+   */
+  const handleMoveClip = useCallback((trackId: string, clipId: string, startSec: number) => {
+    const finalStart = clampStartSec(snapSec(startSec))
+    setProject((current) => {
+      if (current === null) return current
+      return {
+        ...current,
+        tracks: current.tracks.map((track) =>
+          track.id === trackId
+            ? {
+                ...track,
+                clips: track.clips.map((clip) =>
+                  clip.id === clipId ? { ...clip, startSec: finalStart } : clip,
+                ),
+              }
+            : track,
+        ),
+      }
+    })
+    void updateClip(trackId, clipId, { startSec: finalStart }).then(setProject)
+  }, [])
+
+  /** 拉长片段。超过原录音长度就自动循环——这是「一段旋律重复四遍」的做法。 */
+  const handleResizeClip = useCallback(
+    (trackId: string, clipId: string, durationSec: number) => {
+      const finalDuration = Math.max(snapSec(durationSec), 0.5)
+      setProject((current) => {
+        if (current === null) return current
+        return {
+          ...current,
+          tracks: current.tracks.map((track) =>
+            track.id === trackId
+              ? {
+                  ...track,
+                  clips: track.clips.map((clip) =>
+                    clip.id === clipId ? { ...clip, durationSec: finalDuration } : clip,
+                  ),
+                }
+              : track,
+          ),
+        }
+      })
+      void updateClip(trackId, clipId, { durationSec: finalDuration }).then(setProject)
+    },
+    [],
+  )
+
+  const handleDuplicateClip = useCallback((trackId: string, clipId: string) => {
+    void duplicateClipInStore(trackId, clipId).then(setProject)
+  }, [])
+
+  const handleRemoveClip = useCallback((trackId: string, clipId: string) => {
+    setSelectedClipId(null)
+    // 乐观更新，规则和 store 一致：删完变空的轨道一起收走
+    setProject((current) => {
+      if (current === null) return current
+      return {
+        ...current,
+        tracks: current.tracks
+          .map((track) =>
+            track.id === trackId
+              ? { ...track, clips: track.clips.filter((clip) => clip.id !== clipId) }
+              : track,
+          )
+          .filter((track) => track.clips.length > 0),
+      }
+    })
+    void removeClipInStore(trackId, clipId).then(setProject)
+  }, [])
+
+  const handleToggleMute = useCallback((trackId: string, muted: boolean) => {
+    void updateTrack(trackId, { muted }).then(setProject)
+  }, [])
+
+  const handleRemoveTrack = useCallback((track: Track) => {
+    if (!window.confirm(`删掉「${track.name}」？这条轨上的积木会一起消失。`)) return
+    setSelectedTrackId(null)
+    setSelectedClipId(null)
+    void removeTrack(track.id).then(setProject)
+  }, [])
+
+  const handleInstrumentChange = useCallback(
+    (id: string) => {
+      setInstrumentId(id)
+      instrumentIdRef.current = id
+      const name = findInstrument(id)?.name ?? '新音色'
+      const trackId = selectedTrackId
+      if (trackId === null) {
+        setMessage(`下次哼就用${name}`)
+        return
+      }
+      void updateTrack(trackId, { instrumentId: id }).then((next) => {
+        setProject(next)
+        stopPlayback()
+        const playback = playTimeline(next.tracks, sourceMap(next.sources))
+        if (playback.durationSec <= 0) {
+          setMessage(`${name}`)
+          return
+        }
+        playbackRef.current = playback
+        setPlaying(true)
+        startPlayheadLoop()
+        setMessage(isInstrumentLoaded(id) ? `${name}，听听看` : `正在准备${name}……`)
+        void playback.ready.then(() => setMessage(`${name}，听听看`))
+      })
+    },
+    [selectedTrackId, startPlayheadLoop, stopPlayback],
+  )
+
+  const handleClear = useCallback(() => {
+    if (!window.confirm('清空工程？所有录音都会消失，找不回来。')) return
+    stopPlayback()
+    void clearProject().then(() => {
+      setProject(emptyProject())
+      setSelectedTrackId(null)
+      setSelectedClipId(null)
+      setMessage('清空了，从头再来。')
+    })
+  }, [stopPlayback])
+
+  /** 拖灵敏度滑杆：只影响下一次录音。已录好的片段不跟着变——
+   *  工作台里每块积木是独立成品，改全局阈值会把它们一起搅乱。 */
+  const handleSensitivityChange = useCallback((value: number) => {
+    setSensitivity(value)
+    sensitivityRef.current = value
+  }, [])
+
+  const tracks = project?.tracks ?? []
+  const durationSec = timelineDurationSec(tracks)
+  const sources = project !== null ? sourceMap(project.sources) : new Map<string, ProjectSource>()
+  const contentWidth = Math.max(durationSec, 20) * PX_PER_SEC
+  const inShell = isEmbeddedWebView()
+  const clipCount = countClips(project)
+  const selectedTrack = tracks.find((track) => track.id === selectedTrackId)
+
+  return (
+    <div className="studio" data-testid="studio">
+      <header className="studio-top">
+        <div className="studio-brand">
+          <h1>亨伯</h1>
+          <span className="studio-sub">哼一段，变成乐器</span>
+        </div>
+        <div className="studio-status">
+          <span className="mono" data-testid="studio-duration">
+            {formatTime(durationSec)}
+          </span>
+          <span className="studio-count" data-testid="studio-clip-count">
+            {clipCount} 块积木
+          </span>
+          {clipCount > 0 && (
+            <button className="studio-text-button" onClick={handleClear} data-testid="studio-clear">
+              清空
+            </button>
+          )}
+        </div>
+      </header>
+
+      <main className="studio-stage">
+        {tracks.length === 0 ? (
+          <div className="studio-empty" data-testid="studio-empty">
+            <p>还没有声音。</p>
+            <p className="dim">
+              {engineReady ? '点下面的圆按钮，哼一段试试。' : '正在准备转谱引擎……'}
+            </p>
+          </div>
+        ) : (
+          <div className="tl-scroll">
+            <div className="tl-inner" style={{ width: `${TRACK_HEAD_WIDTH + contentWidth}px` }}>
+              <div className="tl-ruler-row">
+                <div className="tl-corner" style={{ width: TRACK_HEAD_WIDTH }}>
+                  轨道
+                </div>
+                <TimelineRuler durationSec={durationSec} pxPerSec={PX_PER_SEC} width={contentWidth} />
+              </div>
+
+              {tracks.map((track, index) => (
+                <TrackLane
+                  key={track.id}
+                  track={track}
+                  sources={sources}
+                  pxPerSec={PX_PER_SEC}
+                  index={index}
+                  selectedClipId={selectedClipId}
+                  onSelectClip={setSelectedClipId}
+                  onSelectTrack={(id) => {
+                    setSelectedTrackId(id)
+                    const found = tracks.find((item) => item.id === id)
+                    if (found !== undefined) {
+                      setInstrumentId(found.instrumentId)
+                      instrumentIdRef.current = found.instrumentId
+                    }
+                  }}
+                  onMoveClip={(clipId, startSec) => handleMoveClip(track.id, clipId, startSec)}
+                  onResizeClip={(clipId, durationSec) => handleResizeClip(track.id, clipId, durationSec)}
+                  onDuplicateClip={(clipId) => handleDuplicateClip(track.id, clipId)}
+                  onRemoveClip={(clipId) => handleRemoveClip(track.id, clipId)}
+                  onToggleMute={(muted) => handleToggleMute(track.id, muted)}
+                  onRemoveTrack={() => handleRemoveTrack(track)}
+                />
+              ))}
+
+              {tracks.length < 3 && (
+                <div
+                  className="tl-hint-row"
+                  style={{
+                    width: `${TRACK_HEAD_WIDTH + contentWidth}px`,
+                    paddingLeft: `${TRACK_HEAD_WIDTH + 16}px`,
+                  }}
+                >
+                  <span>再哼一段就会多一条轨。拖一拖积木，让它们对齐或叠在一起。</span>
+                </div>
+              )}
+
+              <div
+                ref={playheadRef}
+                className="tl-playhead"
+                style={{ left: `${TRACK_HEAD_WIDTH}px`, height: `${TRACK_HEIGHT * tracks.length}px` }}
+                data-testid="timeline-playhead"
+              />
+            </div>
+          </div>
+        )}
+
+        {stage === 'recording' && (
+          <div className="studio-live" data-testid="studio-live">
+            <div className="studio-live-head">
+              <span className="mono">{recordSec.toFixed(1)}s</span>
+              <span>{peakLevel > 0.002 ? '正在听' : '太安静了，靠近麦克风'}</span>
+            </div>
+            {pitchTrack !== null && <PitchTimeline track={pitchTrack} active />}
+          </div>
+        )}
+
+        {stage === 'working' && (
+          <div className="studio-working" data-testid="studio-working">
+            <span className="sing-spinner" />
+            <span>{message}</span>
+          </div>
+        )}
+      </main>
+
+      <footer className="studio-dock">
+        <div className="studio-dock-row">
+          <div className="studio-inst-toggle">
+            <button
+              className="studio-chip"
+              onClick={() => setPaletteOpen((open) => !open)}
+              data-testid="instrument-toggle"
+              aria-expanded={paletteOpen}
+            >
+              音色 · {findInstrument(instrumentId)?.name ?? '钢琴'}
+              <span className="chip-caret">{paletteOpen ? '▾' : '▸'}</span>
+            </button>
+            <span className="studio-hint-inline">
+              {selectedTrack !== undefined ? `改「${selectedTrack.name}」` : '下次录音用'}
+            </span>
+          </div>
+
+          <div className="studio-transport">
+            <button
+              className="studio-play"
+              onClick={playing ? stopPlayback : playAll}
+              disabled={tracks.length === 0}
+              data-testid="studio-play"
+            >
+              {playing ? '停' : '▶ 播放'}
+            </button>
+            <button
+              className={`sing-button small${stage === 'recording' ? ' recording' : ''}`}
+              onClick={handleMainButton}
+              disabled={stage === 'working'}
+              data-testid="studio-record"
+              aria-label={stage === 'recording' ? '停止哼唱' : '开始哼唱'}
+            >
+              <span className="sing-button-ring" />
+              {stage === 'recording' ? (
+                <span className="sing-button-sec small">{recordSec.toFixed(1)}</span>
+              ) : (
+                <span className="sing-button-label">哼一段</span>
+              )}
+            </button>
+          </div>
+        </div>
+
+        {paletteOpen && (
+          <div className="instrument-row studio-palette" data-testid="instrument-palette">
+            {INSTRUMENTS.map((item) => (
+              <button
+                key={item.id}
+                className={`instrument-card${item.id === instrumentId ? ' active' : ''}`}
+                onClick={() => handleInstrumentChange(item.id)}
+                data-testid={`instrument-${item.id}`}
+                aria-pressed={item.id === instrumentId}
+              >
+                <span className="instrument-name">{item.name}</span>
+                <span className="instrument-mood">{item.mood}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="studio-dock-row bottom">
+          <label className="studio-tune-inline">
+            <span>灵敏度</span>
+            <input
+              type="range"
+              min="0"
+              max="1"
+              step="0.05"
+              value={sensitivity}
+              onChange={(event) => handleSensitivityChange(Number(event.target.value))}
+              data-testid="studio-sensitivity"
+              aria-label="灵敏度"
+            />
+            <span className="mono">{sensitivity.toFixed(2)}</span>
+          </label>
+          <p className="studio-message" data-testid="studio-message">
+            {message}
+          </p>
+          <div className="studio-links">
+            <a href="#/sing">极简模式</a>
+            <span>·</span>
+            <a href="#/debug">高级信息</a>
+          </div>
+        </div>
+
+        {silentWarning && (
+          <p className="sing-warn">刚才麦克风几乎没收到声音，检查一下输入设备。</p>
+        )}
+        {inShell && (
+          <p className="sing-warn">
+            这个页面跑在应用内预览面板里，麦克风可能不弹权限框。把地址复制到系统浏览器打开。
+          </p>
+        )}
+      </footer>
+    </div>
+  )
+}
+
+/** 时长显示成 0:12.4，比纯秒数好读。 */
+function formatTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return '0:00.0'
+  const minutes = Math.floor(sec / 60)
+  const rest = sec - minutes * 60
+  return `${minutes}:${rest.toFixed(1).padStart(4, '0')}`
+}

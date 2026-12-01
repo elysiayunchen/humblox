@@ -8,6 +8,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Note as TonalNote } from 'tonal'
 import type { RawNote } from '@core/types'
 import { playNotes, type PlaybackHandle } from '@audio/preview'
+import {
+  describeMicError,
+  openMicrophone,
+  probeMicrophoneEnv,
+  type MicEnv,
+} from '@audio/microphone'
 import { transcribeAudioBuffer, warmup, type TranscribeResult } from '@transcribe/basicPitch'
 
 type Stage = 'idle' | 'working' | 'done' | 'error'
@@ -25,11 +31,13 @@ export function App(): React.JSX.Element {
   const [report, setReport] = useState<Report | null>(null)
   const [recording, setRecording] = useState(false)
   const [engineState, setEngineState] = useState<'warming' | 'ready' | 'error'>('warming')
+  const [micEnv, setMicEnv] = useState<MicEnv | null>(null)
 
   const recorderRef = useRef<MediaRecorder | null>(null)
   const chunksRef = useRef<Blob[]>([])
   const playbackRef = useRef<PlaybackHandle | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const resultRef = useRef<HTMLElement | null>(null)
 
   // 页面一打开就把模型读进来并预热，别让第一次哼唱背上初始化开销
   useEffect(() => {
@@ -42,6 +50,17 @@ export function App(): React.JSX.Element {
         if (active) setEngineState('error')
       },
     )
+    return () => {
+      active = false
+    }
+  }, [])
+
+  // 先探一遍麦克风环境：该失败的地方，别让人白点一次按钮
+  useEffect(() => {
+    let active = true
+    probeMicrophoneEnv().then((env) => {
+      if (active) setMicEnv(env)
+    })
     return () => {
       active = false
     }
@@ -76,7 +95,12 @@ export function App(): React.JSX.Element {
       setMessage(`识别出 ${result.notes.length} 个音符`)
     } catch (error) {
       setStage('error')
-      setMessage(error instanceof Error ? error.message : String(error))
+      const raw = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+      setMessage(
+        /decode|unable|encoding/i.test(raw)
+          ? `这段音频解不开（${raw}）。浏览器录出来的格式可能不被支持，改用上传 WAV 文件试试。`
+          : raw,
+      )
     } finally {
       void decodeCtx.close()
     }
@@ -97,12 +121,21 @@ export function App(): React.JSX.Element {
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false },
-      })
-      const recorder = new MediaRecorder(stream)
+      const stream = await openMicrophone()
+      const preferredType = micEnv?.recorderType ?? ''
+      const recorder =
+        preferredType === ''
+          ? new MediaRecorder(stream)
+          : new MediaRecorder(stream, { mimeType: preferredType })
       recorderRef.current = recorder
       chunksRef.current = []
+      const startedAt = performance.now()
+
+      // 录音期间每 100ms 报一次时长：按钮点下去之后必须有反馈，否则像卡住了
+      const ticker = window.setInterval(() => {
+        const sec = (performance.now() - startedAt) / 1000
+        setMessage(`正在录音 ${sec.toFixed(1)} 秒，哼完再点一次停止`)
+      }, 100)
 
       recorder.ondataavailable = (event) => {
         if (event.data.size > 0) {
@@ -111,12 +144,34 @@ export function App(): React.JSX.Element {
       }
 
       recorder.onstop = () => {
+        window.clearInterval(ticker)
         for (const track of stream.getTracks()) {
           track.stop()
         }
         setRecording(false)
-        const blob = new Blob(chunksRef.current, { type: recorder.mimeType })
-        void blob.arrayBuffer().then((data) => runTranscribe(data, '麦克风录音'))
+
+        const recordedSec = (performance.now() - startedAt) / 1000
+        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || preferredType })
+
+        if (blob.size === 0) {
+          setStage('error')
+          setMessage(
+            `没有录到声音：${recordedSec.toFixed(1)} 秒、0 字节。再点一次重录，停留久一点（至少哼两三秒）。`,
+          )
+          return
+        }
+
+        setStage('working')
+        setMessage(
+          `录到 ${recordedSec.toFixed(1)} 秒、${(blob.size / 1024).toFixed(0)} KB（${blob.type || '未知格式'}），正在解码……`,
+        )
+        void blob.arrayBuffer().then(
+          (data) => runTranscribe(data, '麦克风录音'),
+          () => {
+            setStage('error')
+            setMessage('录音数据读不出来，换个浏览器再试。')
+          },
+        )
       }
 
       recorder.start()
@@ -125,9 +180,16 @@ export function App(): React.JSX.Element {
       setMessage('正在录音，哼完再点一次停止')
     } catch (error) {
       setStage('error')
-      setMessage(error instanceof Error ? error.message : String(error))
+      setMessage(describeMicError(error))
     }
-  }, [recording, runTranscribe])
+  }, [micEnv, recording, runTranscribe])
+
+  // 识别完成后把结果滚进视野。窗口小的时候结果在下方，不滚过去就像什么都没发生。
+  useEffect(() => {
+    if (stage === 'done') {
+      resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }
+  }, [stage])
 
   const play = useCallback(() => {
     if (report === null) return
@@ -189,6 +251,8 @@ export function App(): React.JSX.Element {
             </button>
           </div>
 
+          <MicStatus env={micEnv} />
+
           <p className={`status${stage === 'error' ? ' error' : ''}`} data-testid="status">
             {message}
           </p>
@@ -235,7 +299,7 @@ export function App(): React.JSX.Element {
         </section>
 
         {report !== null && (
-          <section className="panel">
+          <section className="panel" ref={resultRef}>
             <h2>识别结果</h2>
             <p className="hint">
               来源 {report.label} · 原始 {report.sourceSampleRate} Hz·
@@ -249,9 +313,60 @@ export function App(): React.JSX.Element {
   )
 }
 
-function NoteTable({ notes }: { notes: readonly RawNote[] }): React.JSX.Element {
-  if (notes.length === 0) {
-    return <p className="status">一个音符都没识别到。</p>
+function MicStatus({ env }: { env: MicEnv | null }): React.JSX.Element {
+  if (env === null) {
+    return <p className="status">正在检查麦克风环境……</p>
+  }
+
+  const permissionText =
+    env.permission === 'granted'
+      ? '已允许'
+      : env.permission === 'denied'
+        ? '已拒绝'
+        : env.permission === 'prompt'
+          ? '待询问'
+          : '未知'
+
+  // 这四种情况只要命中一条，点按钮就是白点
+  const blocking =
+    !env.secureContext ||
+    !env.hasApi ||
+    env.embeddedWebView ||
+    env.permission === 'denied' ||
+    env.recorderType === ''
+
+  return (
+    <div
+      className={`mic-check${blocking ? ' warn' : ''}`}
+      data-testid="mic-env"
+      data-blocking={blocking}
+    >
+      <span>麦克风自检</span>
+      <span>{env.secureContext ? '安全上下文' : '非安全上下文'}</span>
+      <span>{env.hasApi ? '接口可用' : '接口缺失'}</span>
+      <span>权限{permissionText}</span>
+      <span>{env.inputCount === 'unknown' ? '设备数未知' : `${env.inputCount} 个输入`}</span>
+      <span>{env.recorderType === '' ? '录音格式不支持' : env.recorderType}</span>
+      {env.embeddedWebView && (
+        <strong>
+          当前页面在应用内预览面板里，它不会弹麦克风权限框。把地址复制到系统浏览器（Chrome）打开。
+        </strong>
+      )}
+      {!env.secureContext && <strong>不是安全上下文，浏览器直接禁用麦克风。</strong>}
+      {env.permission === 'denied' && !env.embeddedWebView && (
+        <strong>权限被拒过：点地址栏左侧的图标，把麦克风改成允许，再刷新页面。</strong>
+      )}
+      {env.recorderType === '' && <strong>这个浏览器不支持 MediaRecorder，录不了音。</strong>}
+    </div>
+  )
+}
+
+function NoteTable({ notes }: { notes: readonly RawNote[] }): React.JSX.Element {  if (notes.length === 0) {
+    return (
+      <p className="status error">
+        一个音符都没识别到。常见原因：录音不到一秒、音量太小，或者环境噪音盖过了哼唱。再试一次——靠近麦克风、哼够两三秒、尽量连成一条线。
+      </p>
+    )
   }
 
   const maxDur = Math.max(...notes.map((note) => note.durSeconds))

@@ -187,7 +187,22 @@ export function StudioPage(): React.JSX.Element {
       if (playheadRef.current !== null) {
         playheadRef.current.style.transform = `translateX(${position * pxPerSecRef.current}px)`
       }
+
+      /*
+       * 高亮此刻正在响的块。播放头是贯穿所有轨道的竖线，扫过任何一轨的块
+       * 都会发声——不标出来的话，用户盯着一条轨看，另一轨的声音就成了
+       * 「没块的地方冒出来的音」。这反馈直接来自实际使用。
+       */
+      for (const node of document.querySelectorAll('[data-testid="clip-block"]')) {
+        const start = Number(node.getAttribute('data-start-sec'))
+        const dur = Number(node.getAttribute('data-duration-sec'))
+        node.classList.toggle('playing', position >= start && position < start + dur)
+      }
+
       if (!playback.isPlaying()) {
+        for (const node of document.querySelectorAll('[data-testid="clip-block"].playing')) {
+          node.classList.remove('playing')
+        }
         setPlaying(false)
         playbackRef.current = null
         setMessage('播完了。拖一拖积木，或者再哼一段。')
@@ -207,6 +222,9 @@ export function StudioPage(): React.JSX.Element {
     }
     if (playheadRef.current !== null) {
       playheadRef.current.style.transform = 'translateX(0px)'
+    }
+    for (const node of document.querySelectorAll('[data-testid="clip-block"].playing')) {
+      node.classList.remove('playing')
     }
     setPlaying(false)
   }, [])

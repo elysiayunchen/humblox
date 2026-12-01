@@ -100,3 +100,42 @@ test('空工程时没有导出入口', async ({ page }) => {
   await expect(page.getByTestId('studio-empty')).toBeVisible()
   await expect(page.getByTestId('export-toggle')).toHaveCount(0)
 })
+
+test('块范围之外必须静音（残音回归）', async ({ page }) => {
+  await page.goto('/')
+  await recordOnce(page) // 录约 2.2 秒，块覆盖 0–2.2s
+  await expect(page.getByTestId('studio-play')).toHaveText(/播放/, { timeout: 90_000 })
+
+  await page.getByTestId('export-toggle').click()
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByTestId('export-wav').click(),
+  ])
+  const path = await download.path()
+  const bytes = readFileSync(path as string)
+
+  const sampleRate = bytes.readUInt32LE(24)
+  const dataBytes = bytes.readUInt32LE(40)
+  const totalFrames = dataBytes / 2
+
+  const peakAt = (fromSec: number, toSec: number): number => {
+    let peak = 0
+    const from = Math.floor(fromSec * sampleRate) * 2
+    const to = Math.min(Math.floor(toSec * sampleRate) * 2, dataBytes)
+    for (let offset = from; offset < to; offset += 2) {
+      const magnitude = Math.abs(bytes.readInt16LE(44 + offset))
+      if (magnitude > peak) peak = magnitude
+    }
+    return peak
+  }
+
+  // 块内（0–2 秒）必须有声音
+  const inBlock = peakAt(0, 1.8)
+  expect(inBlock).toBeGreaterThan(1000)
+
+  // 块结束 2.2s + 采样尾巴 0.4s = 2.6s；3.5 秒之后必须全静音
+  const tailZone = peakAt(2.6, 3.2)
+  const silentZone = peakAt(3.5, totalFrames / sampleRate - 0.1)
+  console.log(`块内峰值 ${inBlock} · 尾音区峰值 ${tailZone} · 静音区峰值 ${silentZone}`)
+  expect(silentZone).toBeLessThan(50)
+})

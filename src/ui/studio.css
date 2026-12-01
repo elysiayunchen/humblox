@@ -750,3 +750,9 @@
   opacity: 0.55;
   cursor: not-allowed;
 }
+
+/* 播放头扫到时，正在响的块亮起来——多轨同响时才知道声音来自哪一块 */
+.tl-clip.playing {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent), 0 0 14px var(--accent-soft);
+}

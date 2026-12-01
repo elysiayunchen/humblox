@@ -17,7 +17,9 @@ import { chromium } from '@playwright/test'
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..')
 const DATASET_DIR = join(ROOT, 'data/vocadito')
 const REPORT_PATH = join(ROOT, 'data/vocadito-report.json')
-const BASE_URL = process.env.HUMBLOX_URL ?? 'http://127.0.0.1:5273'
+// 转谱在调试台（/#/debug）跑：那里有 engine-state 标记和文件上传入口。
+// 首页是工作台，没有这两个东西——路由改过一次，这里必须跟着改。
+const BASE_URL = process.env.HUMBLOX_URL ?? 'http://127.0.0.1:5273/#/debug'
 
 /** 起点容差，秒。比人耳能分辨的边界宽一点，避免把抖动算成错。 */
 const ONSET_TOLERANCE = 0.1
@@ -167,8 +169,10 @@ async function main() {
   for (const [position, track] of selected.entries()) {
     const truth = loadGroundTruth(track.notes)
 
-    // 每次重载页面，避免上一次的结果混进来（模型走 HTTP 缓存，加载很快）
-    await page.goto(BASE_URL)
+    // 每次重载页面，避免上一次的结果混进来（模型走 HTTP 缓存，加载很快）。
+    // 必须用 reload 不能用 goto：同一地址的 goto 是同文档导航，Chrome 根本不重载，
+    // 上一段的识别结果会留在页面上，第二段就报「找不到 metrics」。
+    await page.reload()
     await page.waitForSelector('[data-testid="engine-state"][data-state="ready"]', {
       timeout: 120_000,
     })

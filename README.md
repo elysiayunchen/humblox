@@ -6,7 +6,7 @@
 **English:** hum a melody and hear it on an instrument, then stitch clips together like building blocks to make a song. No music theory required.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Status: planning](https://img.shields.io/badge/status-planning-orange.svg)](docs/PLAN.md)
+[![Status: M0](https://img.shields.io/badge/status-M0%20in%20progress-orange.svg)](docs/PLAN.md)
 
 ## 这是什么
 
@@ -30,7 +30,7 @@ humblox 的目标只有一句话：**默认界面上不出现任何乐理概念�
 
 | 里程碑 | 目标 | 状态 |
 | :--- | :--- | :--- |
-| M0 | 技术验证：浏览器里哼唱转音符的准确率与速度 | 未开始 |
+| M0 | 技术验证：浏览器里哼唱转音符的准确率与速度 | 进行中 |
 | M1 | 魔法瞬间：哼一段，听到钢琴版 | 未开始 |
 | M2 | 积木拼接：乐器、片段、拼歌板、导出 | 未开始 |
 | M3 | 乐理隐身：自动找调、对拍、跨片段贴合 | 未开始 |
@@ -42,7 +42,23 @@ humblox 的目标只有一句话：**默认界面上不出现任何乐理概念�
 
 ## 当前状态
 
-立项阶段。仓库目前只有调研报告和开发计划，代码尚未开始。
+M0 技术验证。计划已评审，第 9 节的决策点全部拍板（浏览器首发、暂不接生成式 AI、保留原始哼唱、简体中文优先）。当前在搭工程骨架，并验证浏览器端转谱引擎的可行性与性能。
+
+## 本地运行
+
+需要 Node 20 以上（开发环境用 22）与 pnpm。
+
+```sh
+pnpm install
+pnpm dev          # 打开 http://127.0.0.1:5273
+pnpm test         # 单元测试
+pnpm test:e2e     # 浏览器端转谱测试，用本机已装的 Chrome
+pnpm build        # 生产构建
+```
+
+M0 期间的验证页就是 `pnpm dev` 打开的第一个页面：选一段音频或对着麦克风哼一段，看识别出的音符、推理耗时和碎片率。
+
+合成测试音可以随时重新生成（`pnpm bench:fixtures`），升级转谱引擎后记得同步模型（`pnpm sync:model`）。
 
 ## 文档
 

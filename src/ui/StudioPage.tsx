@@ -59,6 +59,17 @@ import { TRACK_HEAD_WIDTH, TRACK_HEIGHT, TimelineRuler, TrackLane } from './Trac
 
 type Stage = 'idle' | 'recording' | 'working'
 
+/** 录音转 base64，给开发期落盘用 */
+async function blobToBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer())
+  let binary = ''
+  const chunkSize = 0x8000
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
+  }
+  return btoa(binary)
+}
+
 /** 录到这么久自动停 */
 const AUTO_STOP_SEC = 20
 /** 每秒多少像素。放大一点才看得清音符，太密了就横向滚 */
@@ -272,6 +283,35 @@ export function StudioPage(): React.JSX.Element {
 
       const next = await appendSource(source, { instrumentId: instrumentIdRef.current })
       setProject(next)
+
+      /*
+       * 开发期把这一段的原始音频和转谱结果打到项目目录。
+       * 页面的工程数据存在 IndexedDB 里，我在外面读不到——用户说「漏了很多音」时，
+       * 手里没有一段真实录音，只能拿公开数据集猜。有了这条通道就能直接看。
+       * 生产构建没有这个端点，失败就算了。
+       */
+      void (async () => {
+        try {
+          const audioBase64 = await blobToBase64(blob)
+          await fetch('/__studio/save', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              durationSec: decoded.duration,
+              sensitivity: sensitivityRef.current,
+              mode: result.mode,
+              params: result.params,
+              rawCount: result.rawCount,
+              inferenceMs: result.inferenceMs,
+              backend: result.engine.backend,
+              audioBase64,
+              notes: result.notes,
+            }),
+          })
+        } catch {
+          // 生产环境没有这个端点，忽略
+        }
+      })()
       const added = next.tracks[next.tracks.length - 1]
       if (added !== undefined) setSelectedTrackId(added.id)
       setStage('idle')

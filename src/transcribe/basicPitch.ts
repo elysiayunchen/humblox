@@ -15,8 +15,9 @@ import {
 } from '@spotify/basic-pitch'
 import { getBackend } from '@tensorflow/tfjs'
 import type { RawNote } from '@core/types'
-import { mergeAdjacentSamePitch, pruneWeakNotes } from '@core/merge'
+import { fuseNoteStreams, mergeAdjacentSamePitch, pruneWeakNotes } from '@core/merge'
 import { sensitivityToParams, type TranscribeParams } from '@core/sensitivity'
+import { notesFromPitchFrames } from '@core/pitchSegments'
 
 /** Basic Pitch 只接受这个采样率。 */
 export const MODEL_SAMPLE_RATE = 22050
@@ -38,6 +39,8 @@ export interface TranscribeOptions {
    * 界面上是一根滑杆，对应到模型的检出阈值与最短音符长度。
    */
   sensitivity?: number
+  /** 怎么从模型输出里取音符：onset 靠起音检测，pitch 只看逐帧音高 */
+  mode?: 'onset' | 'pitch' | 'fuse'
 }
 
 export type { TranscribeParams }
@@ -52,6 +55,8 @@ export interface TranscribeResult {
   audioMs: number
   engine: EngineStats
   params: TranscribeParams
+  /** 这次用的是哪种取音方式 */
+  mode: 'onset' | 'pitch' | 'fuse' | 'fuse'
 }
 
 
@@ -149,22 +154,63 @@ export async function transcribeAudioBuffer(
   const inferenceMs = performance.now() - startedAt
 
   // 参数走灵敏度映射，默认 0.5 对应 M0 实测出的最优点
-  const params = sensitivityToParams(options.sensitivity ?? 0.5)
-  const events: NoteEventTime[] = noteFramesToTime(
-    addPitchBendsToNoteEvents(
-      contours,
-      outputToNotesPoly(frames, onsets, params.onsetThreshold, 0.3, params.minNoteLengthFrames),
-    ),
-  )
-  const rawNotes = events.map(toRawNote)
+  const params = sensitivityToParams(options.sensitivity ?? 0.6)
+  const mode = options.mode ?? 'onset'
+
+  const onsetNotes = (): RawNote[] => {
+    const events: NoteEventTime[] = noteFramesToTime(
+      addPitchBendsToNoteEvents(
+        contours,
+        outputToNotesPoly(frames, onsets, params.onsetThreshold, 0.3, params.minNoteLengthFrames),
+      ),
+    )
+    return events.map(toRawNote)
+  }
+
+  let rawNotes: RawNote[]
+  if (mode === 'pitch') {
+    // 不看起音，只看「音高在哪儿待了多久」。灵敏度映射到置信度门槛：越敏感越愿意接受弱的帧
+    rawNotes = notesFromPitchFrames(frames, {
+      minConfidence: 0.42 - 0.2 * params.sensitivity,
+      minFrames: 3,
+      pitchChangeSemitones: 1,
+    })
+  } else if (mode === 'fuse') {
+    // 两路各取所长：起音那路当骨架（准），音高那路只补它没覆盖的时间段（全）。
+    // 单用任何一路都不行——纯起音漏三成，纯音高召回只剩四成。
+    const backbone = pruneWeakNotes(mergeAdjacentSamePitch(onsetNotes()), {
+      minDurationSeconds: 0.06,
+      minAmplitude: 0.08,
+    })
+    const supplement = pruneWeakNotes(
+      notesFromPitchFrames(frames, {
+        minConfidence: 0.42 - 0.2 * params.sensitivity,
+        minFrames: 3,
+        pitchChangeSemitones: 1,
+      }),
+      { minDurationSeconds: 0.03, minAmplitude: 0.12 },
+    )
+    rawNotes = fuseNoteStreams(backbone, supplement)
+  } else {
+    rawNotes = onsetNotes()
+  }
 
   // 整理：模型会把一个持续音切成十几个碎片，先合并同音高、再筛掉太弱太短的。
   // 力度阈值放得比默认高：辅音和气声会产出很弱的假音符，真人演唱里这类噪声
   // 是 Precision 的主要杀手（Vocadito 实测）。
-  const notes = pruneWeakNotes(mergeAdjacentSamePitch(rawNotes), {
-    minDurationSeconds: 0.06,
-    minAmplitude: 0.08,
-  })
+  /*
+   * 过滤阈值必须跟着取音方式变。
+   * onset 出来的音符天然短（一个碎片几十毫秒），要用 60ms 砍掉噪音；
+   * pitch 切分是按「段」给的，4 帧只有 46ms——沿用 60ms 会把刚切出来的音全扔了，
+   * 实测召回直接掉到 42%。这一层不能用同一套尺子。
+   */
+  const notes =
+    mode === 'fuse'
+      ? rawNotes
+      : pruneWeakNotes(mergeAdjacentSamePitch(rawNotes), {
+          minDurationSeconds: mode === 'pitch' ? 0.03 : 0.06,
+          minAmplitude: mode === 'pitch' ? 0.12 : 0.08,
+        })
 
   return {
     notes,
@@ -173,6 +219,7 @@ export async function transcribeAudioBuffer(
     audioMs: input.duration * 1000,
     engine: engineStats,
     params,
+    mode,
   }
 }
 

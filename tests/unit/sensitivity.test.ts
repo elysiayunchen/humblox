@@ -29,7 +29,8 @@ describe('sensitivityToParams', () => {
   it('超范围输入会被夹住，NaN 退回默认值', () => {
     expect(sensitivityToParams(-3).sensitivity).toBe(0)
     expect(sensitivityToParams(9).sensitivity).toBe(1)
-    expect(sensitivityToParams(Number.NaN).sensitivity).toBe(0.5)
+    // 默认值从 0.5 调到 0.6：宁可多收一点，也别漏音
+    expect(sensitivityToParams(Number.NaN).sensitivity).toBe(0.6)
   })
 
   it('单调：灵敏度升高时最短音符长度不上升', () => {

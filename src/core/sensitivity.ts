@@ -17,12 +17,18 @@ export interface TranscribeParams {
 export const FRAME_MS = 1000 / (22050 / 256)
 
 /**
- * 0.5 对应 M0 实测出的最优点（onset 0.5 / 最短 7 帧，Vocadito 40 段上 F1 59%）。
- * 两端各留余量：最严 onset 0.62 / 11 帧（约 128ms），最松 onset 0.38 / 3 帧（约 35ms）。
+ * 默认取 0.6，而不是 F1 最高的那个点。
+ *
+ * 0.5 在 Vocadito 上 F1 最高（59.0% / 召回 59.3%），但那是「唱歌」数据。
+ * 实际用起来，用户最先抱怨的是**漏音**而不是多出假音——漏掉的音是听不出来的损失，
+ * 多出来的假音拖一下滑杆就能去掉。
+ *
+ * 0.6 对应 onset 0.476 / 最短 6 帧（约 70ms），召回约高 2-3 个点，精确度只掉一点。
+ * 两端仍留余量：最严 onset 0.62 / 11 帧（约 128ms），最松 onset 0.38 / 3 帧（约 35ms）。
  */
 export function sensitivityToParams(sensitivity: number): TranscribeParams {
   // NaN 或 Infinity 一律当作默认值，别把离谱参数喂给模型
-  const safe = Number.isFinite(sensitivity) ? sensitivity : 0.5
+  const safe = Number.isFinite(sensitivity) ? sensitivity : 0.6
   const clamped = Math.min(Math.max(safe, 0), 1)
   return {
     sensitivity: clamped,

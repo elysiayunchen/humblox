@@ -71,3 +71,44 @@ export function pruneWeakNotes(
   const minAmp = options.minAmplitude ?? 0.02
   return notes.filter((note) => note.durSeconds >= minDur && note.amplitude >= minAmp)
 }
+
+
+/**
+ * 合并两路取音结果：一路准但漏，一路广但碎。
+ *
+ * 背景：Basic Pitch 的标准出口靠起音检测，对哼唱会漏（Vocadito 上参数放到最松，
+ * 召回也只到 64%）；而「只看逐帧音高」的切分覆盖面广，却容易把长音切碎、也容易
+ * 并掉相邻的级进音。
+ *
+ * 做法：**以准的那路为骨架**，另一路只补它没覆盖到的时间段。
+ * 这样不会冲掉准确度，又能把漏掉的音捡回来。
+ */
+export function fuseNoteStreams(
+  backbone: readonly RawNote[],
+  supplement: readonly RawNote[],
+  options: { toleranceSeconds?: number } = {},
+): RawNote[] {
+  const tolerance = options.toleranceSeconds ?? 0.05
+  if (backbone.length === 0) return [...supplement].sort((a, b) => a.startSeconds - b.startSeconds)
+  if (supplement.length === 0) return [...backbone].sort((a, b) => a.startSeconds - b.startSeconds)
+
+  const covered = (note: RawNote): boolean => {
+    const start = note.startSeconds - tolerance
+    const end = note.startSeconds + Math.max(note.durSeconds, 0.02) + tolerance
+    for (const base of backbone) {
+      const baseStart = base.startSeconds
+      const baseEnd = base.startSeconds + base.durSeconds
+      // 时间上有交叠就算「已经有人管这块了」
+      if (start < baseEnd + tolerance && end > baseStart - tolerance) return true
+    }
+    return false
+  }
+
+  const merged: RawNote[] = [...backbone]
+  for (const note of supplement) {
+    if (!covered(note)) merged.push({ ...note })
+  }
+
+  merged.sort((a, b) => a.startSeconds - b.startSeconds)
+  return merged
+}

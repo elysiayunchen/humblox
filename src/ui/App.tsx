@@ -340,8 +340,10 @@ function MicStatus({ env }: { env: MicEnv | null }): React.JSX.Element {
       className={`mic-check${blocking ? ' warn' : ''}`}
       data-testid="mic-env"
       data-blocking={blocking}
+      data-runtime={env.runtime}
     >
-      <span>麦克风自检</span>
+      <span>运行环境</span>
+      <span data-testid="runtime">{env.runtime}</span>
       <span>{env.secureContext ? '安全上下文' : '非安全上下文'}</span>
       <span>{env.hasApi ? '接口可用' : '接口缺失'}</span>
       <span>权限{permissionText}</span>
@@ -349,10 +351,13 @@ function MicStatus({ env }: { env: MicEnv | null }): React.JSX.Element {
       <span>{env.recorderType === '' ? '录音格式不支持' : env.recorderType}</span>
       {env.embeddedWebView && (
         <strong>
-          当前页面在应用内预览面板里，它不会弹麦克风权限框。把地址复制到系统浏览器（Chrome）打开。
+          当前页面被套在 {env.runtime} 里，不是独立的系统浏览器。这种壳默认不弹麦克风权限框——
+          把地址 http://127.0.0.1:5273 复制到 Chrome 地址栏重新打开。
         </strong>
       )}
-      {!env.secureContext && <strong>不是安全上下文，浏览器直接禁用麦克风。</strong>}
+      {!env.embeddedWebView && !env.secureContext && (
+        <strong>不是安全上下文，浏览器直接禁用麦克风。</strong>
+      )}
       {env.permission === 'denied' && !env.embeddedWebView && (
         <strong>权限被拒过：点地址栏左侧的图标，把麦克风改成允许，再刷新页面。</strong>
       )}

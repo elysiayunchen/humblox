@@ -11,8 +11,12 @@ export interface MicEnv {
   secureContext: boolean
   /** navigator.mediaDevices.getUserMedia 是否可用 */
   hasApi: boolean
-  /** 是否跑在嵌入式 WebView 里。这类宿主默认不弹权限框，getUserMedia 会被静默拒绝 */
+  /** 是否被套在别的壳里（iframe / WebView / Electron）。这类宿主默认不弹权限框 */
   embeddedWebView: boolean
+  /** 人类可读的运行环境，直接显示在界面上让人一眼判断「我在哪」 */
+  runtime: string
+  /** User-Agent 里的关键片段，判断不了时留着给人看 */
+  uaHint: string
   /** 浏览器记录的麦克风权限状态。不支持查询时为 unknown */
   permission: PermissionState | 'unknown'
   /** 探测到的音频输入设备数。没授权时通常为 0，且设备名是空的 */
@@ -21,10 +25,47 @@ export interface MicEnv {
   recorderType: string
 }
 
-/** 嵌入式 WebView2（Electron / 桌面客户端的预览面板）会注入 window.chrome.webview。 */
-export function isEmbeddedWebView(): boolean {
+function chromeWebview(): unknown {
   const candidate = window as unknown as { chrome?: { webview?: unknown } }
-  return typeof candidate.chrome?.webview === 'object' && candidate.chrome.webview !== null
+  return candidate.chrome?.webview ?? null
+}
+
+/** 是否被嵌在别的东西里。iframe、WebView2、Electron 三种都要认出来。 */
+export function isEmbeddedWebView(): boolean {
+  if (window.self !== window.top) return true
+  if (navigator.userAgent.includes('Electron')) return true
+  return typeof chromeWebview() === 'object' && chromeWebview() !== null
+}
+
+/**
+ * 判断当前跑在什么壳里。
+ * 顺序有讲究：Electron 与 WebView 的 UA 里也带 Chrome/Edg 标记，必须先判壳再判浏览器。
+ */
+export function detectRuntime(): { runtime: string; uaHint: string } {
+  const ua = navigator.userAgent
+  const uaHint = ua.length > 120 ? `${ua.slice(0, 120)}…` : ua
+
+  if (ua.includes('Electron')) {
+    const version = /Electron\/([\d.]+)/.exec(ua)?.[1] ?? ''
+    return { runtime: `Electron 内嵌${version ? ` ${version}` : ''}`, uaHint }
+  }
+  if (typeof chromeWebview() === 'object' && chromeWebview() !== null) {
+    return { runtime: 'WebView2 内嵌', uaHint }
+  }
+  if (window.self !== window.top) {
+    return { runtime: 'iframe 内嵌', uaHint }
+  }
+  if (ua.includes('Edg/')) {
+    const version = /Edg\/([\d.]+)/.exec(ua)?.[1] ?? ''
+    return { runtime: `Edge ${version.split('.')[0] ?? ''}`.trim(), uaHint }
+  }
+  if (ua.includes('Firefox/')) return { runtime: 'Firefox', uaHint }
+  if (ua.includes('Chrome/')) {
+    const version = /Chrome\/([\d.]+)/.exec(ua)?.[1] ?? ''
+    return { runtime: `Chrome ${version.split('.')[0] ?? ''}`.trim(), uaHint }
+  }
+  if (ua.includes('Safari/')) return { runtime: 'Safari', uaHint }
+  return { runtime: '未知环境', uaHint }
 }
 
 function pickRecorderType(): string {
@@ -55,10 +96,14 @@ export async function probeMicrophoneEnv(): Promise<MicEnv> {
     // 没授权时某些浏览器直接拒绝 enumerateDevices
   }
 
+  const detected = detectRuntime()
+
   return {
     secureContext: window.isSecureContext,
     hasApi,
     embeddedWebView: isEmbeddedWebView(),
+    runtime: detected.runtime,
+    uaHint: detected.uaHint,
     permission,
     inputCount,
     recorderType: pickRecorderType(),

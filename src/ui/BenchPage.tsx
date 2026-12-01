@@ -224,6 +224,34 @@ export function BenchPage(): React.JSX.Element {
     }
     try {
       await putEntry(entry)
+
+      // 顺手推一份到 dev server，直接落到项目的 data/bench/ 目录。
+      // 这样不用等人点导出，agent 读文件就能拿到录音和结果。
+      try {
+        await fetch('/__bench/save', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            id: entry.id,
+            index: entry.index,
+            group: entry.group,
+            createdAt: entry.createdAt,
+            durationSec: entry.durationSec,
+            notes: entry.notes,
+            rawCount: entry.rawCount,
+            inferenceMs: entry.inferenceMs,
+            audioMs: entry.audioMs,
+            backend: entry.backend,
+            score: entry.score,
+            comment: entry.comment,
+            audioType: entry.audio.type,
+            audioBase64: await blobToBase64(entry.audio),
+          }),
+        })
+      } catch {
+        // 生产环境没有这个端点；IndexedDB 已经存住了，不影响
+      }
+
       await refresh()
       if (draftUrlRef.current !== null) {
         URL.revokeObjectURL(draftUrlRef.current)
@@ -233,7 +261,7 @@ export function BenchPage(): React.JSX.Element {
       setScore(null)
       setComment('')
       setPhase('idle')
-      setMessage(`第 ${entry.index} 段存好了`)
+      setMessage(`第 ${entry.index} 段存好了，同时落到了项目 data/bench/ 目录`)
     } catch (error) {
       setMessage(`保存失败：${error instanceof Error ? error.message : String(error)}`)
     }

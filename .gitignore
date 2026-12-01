@@ -30,3 +30,6 @@ Thumbs.db
 
 # local scratch
 .tmp/
+
+# 外部评测数据集：体积大、不随应用分发（PLAN 5.4）。用 scripts/bench/fetch-vocadito.mjs 取
+data/

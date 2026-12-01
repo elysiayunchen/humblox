@@ -14,6 +14,7 @@ import {
   probeMicrophoneEnv,
   type MicEnv,
 } from '@audio/microphone'
+import { createLevelMeter, peakToDb, type LevelMeter } from '@audio/levelMeter'
 import { transcribeAudioBuffer, warmup, type TranscribeResult } from '@transcribe/basicPitch'
 
 type Stage = 'idle' | 'working' | 'done' | 'error'
@@ -32,6 +33,14 @@ export function App(): React.JSX.Element {
   const [recording, setRecording] = useState(false)
   const [engineState, setEngineState] = useState<'warming' | 'ready' | 'error'>('warming')
   const [micEnv, setMicEnv] = useState<MicEnv | null>(null)
+  const [selectedDeviceId, setSelectedDeviceId] = useState('')
+  const [level, setLevel] = useState(0)
+  const [peakLevel, setPeakLevel] = useState(0)
+  const [clipUrl, setClipUrl] = useState<string | null>(null)
+
+  const meterRef = useRef<LevelMeter | null>(null)
+  const levelTimerRef = useRef<number | null>(null)
+  const clipUrlRef = useRef<string | null>(null)
 
   const recorderRef = useRef<MediaRecorder | null>(null)
   const chunksRef = useRef<Blob[]>([])
@@ -114,6 +123,16 @@ export function App(): React.JSX.Element {
     [runTranscribe],
   )
 
+  const stopMeter = useCallback(() => {
+    meterRef.current?.stop()
+    meterRef.current = null
+    if (levelTimerRef.current !== null) {
+      window.clearInterval(levelTimerRef.current)
+      levelTimerRef.current = null
+    }
+    setLevel(0)
+  }, [])
+
   const toggleRecording = useCallback(async () => {
     if (recording) {
       recorderRef.current?.stop()
@@ -121,7 +140,7 @@ export function App(): React.JSX.Element {
     }
 
     try {
-      const stream = await openMicrophone()
+      const stream = await openMicrophone(selectedDeviceId === '' ? undefined : selectedDeviceId)
       const preferredType = micEnv?.recorderType ?? ''
       const recorder =
         preferredType === ''
@@ -131,10 +150,17 @@ export function App(): React.JSX.Element {
       chunksRef.current = []
       const startedAt = performance.now()
 
-      // 录音期间每 100ms 报一次时长：按钮点下去之后必须有反馈，否则像卡住了
-      const ticker = window.setInterval(() => {
+      // 电平表：麦克风到底有没有收到声音，只有它说得清
+      const meter = createLevelMeter(stream)
+      meterRef.current = meter
+      setPeakLevel(0)
+      levelTimerRef.current = window.setInterval(() => {
+        const value = meter.read()
+        setLevel(value)
+        setPeakLevel((previous) => (value > previous ? value : previous))
         const sec = (performance.now() - startedAt) / 1000
-        setMessage(`正在录音 ${sec.toFixed(1)} 秒，哼完再点一次停止`)
+        const dbText = value > 0.001 ? `${peakToDb(value).toFixed(0)} dB` : '静音'
+        setMessage(`正在录音 ${sec.toFixed(1)} 秒 · 电平 ${dbText}，哼完再点一次停止`)
       }, 100)
 
       recorder.ondataavailable = (event) => {
@@ -144,7 +170,7 @@ export function App(): React.JSX.Element {
       }
 
       recorder.onstop = () => {
-        window.clearInterval(ticker)
+        stopMeter()
         for (const track of stream.getTracks()) {
           track.stop()
         }
@@ -156,10 +182,21 @@ export function App(): React.JSX.Element {
         if (blob.size === 0) {
           setStage('error')
           setMessage(
-            `没有录到声音：${recordedSec.toFixed(1)} 秒、0 字节。再点一次重录，停留久一点（至少哼两三秒）。`,
+            `没有录到声音：${recordedSec.toFixed(1)} 秒、0 字节。刚才电平条要是没动过，问题就在麦克风设备或系统静音，不在转谱。`,
           )
           return
         }
+
+        // 留一份原始录音能直接回放：判断「录没录到」，耳朵比任何指标都快
+        if (clipUrlRef.current !== null) {
+          URL.revokeObjectURL(clipUrlRef.current)
+        }
+        const url = URL.createObjectURL(blob)
+        clipUrlRef.current = url
+        setClipUrl(url)
+
+        // 授权之后浏览器才肯给真实设备名，重新探一次
+        void probeMicrophoneEnv().then(setMicEnv)
 
         setStage('working')
         setMessage(
@@ -177,12 +214,13 @@ export function App(): React.JSX.Element {
       recorder.start()
       setRecording(true)
       setStage('idle')
-      setMessage('正在录音，哼完再点一次停止')
+      setMessage('正在录音 0.0 秒 · 电平静音，哼完再点一次停止')
     } catch (error) {
+      stopMeter()
       setStage('error')
       setMessage(describeMicError(error))
     }
-  }, [micEnv, recording, runTranscribe])
+  }, [micEnv, recording, runTranscribe, selectedDeviceId, stopMeter])
 
   // 识别完成后把结果滚进视野。窗口小的时候结果在下方，不滚过去就像什么都没发生。
   useEffect(() => {
@@ -249,6 +287,50 @@ export function App(): React.JSX.Element {
             <button disabled={report === null} onClick={play}>
               试听结果
             </button>
+          </div>
+
+          <div className="mic-extras">
+            {micEnv !== null && micEnv.devices.length > 0 && (
+              <label className="field">
+                <span>输入设备</span>
+                <select
+                  value={selectedDeviceId}
+                  disabled={recording}
+                  onChange={(event) => setSelectedDeviceId(event.target.value)}
+                >
+                  <option value="">系统默认</option>
+                  {micEnv.devices.map((device) => (
+                    <option key={device.deviceId} value={device.deviceId}>
+                      {device.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            {(recording || peakLevel > 0) && (
+              <div
+                className="level-row"
+                data-testid="level-meter"
+                data-level={level.toFixed(3)}
+                data-peak={peakLevel.toFixed(3)}
+              >
+                <span>电平</span>
+                <div className="level-bar">
+                  <span style={{ width: `${Math.min(level * 140, 100)}%` }} />
+                </div>
+                <span className="mono">
+                  {peakLevel > 0.001 ? `峰值 ${peakToDb(peakLevel).toFixed(0)} dB` : '静音'}
+                </span>
+              </div>
+            )}
+
+            {clipUrl !== null && (
+              <div className="playback">
+                <span>刚才录的</span>
+                <audio controls src={clipUrl} />
+              </div>
+            )}
           </div>
 
           <MicStatus env={micEnv} />

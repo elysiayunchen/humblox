@@ -23,12 +23,24 @@ test('假麦克风录音能走完转谱链路', async ({ page }) => {
   console.log('麦克风自检：', (await page.getByTestId('mic-env').textContent())?.trim())
 
   await page.getByRole('button', { name: '对着麦克风哼' }).click()
-  await page.waitForTimeout(2500)
+  await page.waitForTimeout(1200)
+
+  // 电平表必须动起来：这是「麦克风到底有没有收到声音」唯一的硬证据
+  const meter = page.getByTestId('level-meter')
+  await expect(meter).toBeVisible()
+  const peak = Number(await meter.getAttribute('data-peak'))
+  console.log('录音中峰值电平：', peak, '（0 表示麦克风没进声音）')
+  expect(peak).toBeGreaterThan(0.001)
+
+  await page.waitForTimeout(1300)
   await page.getByRole('button', { name: '停止录音' }).click()
 
-  // 先把解码阶段的状态捞下来，断链就断在这里
+  // 先解码阶段的状态捞下来，断链就断在这里
   await page.waitForTimeout(600)
   console.log('停止后状态：', (await page.getByTestId('status').textContent())?.trim())
+
+  // 原始录音要能回放，这是判断「录没录到」最快的一条路
+  await expect(page.locator('audio')).toBeVisible()
 
   await expect(page.getByTestId('status')).toContainText('识别出', { timeout: 90_000 })
 

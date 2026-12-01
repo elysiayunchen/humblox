@@ -21,6 +21,8 @@ export interface MicEnv {
   permission: PermissionState | 'unknown'
   /** 探测到的音频输入设备数。没授权时通常为 0，且设备名是空的 */
   inputCount: number | 'unknown'
+  /** 可选的输入设备。没授权时 label 是空的，用序号兜底 */
+  devices: Array<{ deviceId: string; label: string }>
   /** 当前录音格式，MediaRecorder 支持的第一个。空字符串表示不支持录音 */
   recorderType: string
 }
@@ -88,10 +90,18 @@ export async function probeMicrophoneEnv(): Promise<MicEnv> {
     // 部分浏览器不认 microphone 这个 permission 名，忽略即可
   }
 
+  let devices: Array<{ deviceId: string; label: string }> = []
   let inputCount: number | 'unknown' = 'unknown'
   try {
-    const devices = await navigator.mediaDevices.enumerateDevices()
-    inputCount = devices.filter((device) => device.kind === 'audioinput').length
+    const list = await navigator.mediaDevices.enumerateDevices()
+    devices = list
+      .filter((device) => device.kind === 'audioinput')
+      .map((device, index) => ({
+        deviceId: device.deviceId,
+        // 未授权时浏览器会隐藏设备名，只能给序号
+        label: device.label || `输入设备 ${index + 1}`,
+      }))
+    inputCount = devices.length
   } catch {
     // 没授权时某些浏览器直接拒绝 enumerateDevices
   }
@@ -106,6 +116,7 @@ export async function probeMicrophoneEnv(): Promise<MicEnv> {
     uaHint: detected.uaHint,
     permission,
     inputCount,
+    devices,
     recorderType: pickRecorderType(),
   }
 }
@@ -117,19 +128,31 @@ export async function probeMicrophoneEnv(): Promise<MicEnv> {
  * 削掉泛音、压平音量包络，还会引入非线性的音高漂移。
  * 设备不接受这些约束时退回到最宽松的请求——能录上比参数好看重要。
  */
-export async function openMicrophone(): Promise<MediaStream> {
+export async function openMicrophone(deviceId?: string): Promise<MediaStream> {
   if (typeof navigator.mediaDevices?.getUserMedia !== 'function') {
     throw new Error(
       '这个页面拿不到麦克风接口。请用 http://127.0.0.1:5273 或 https 地址打开；如果是在应用内预览面板里，改用系统浏览器。',
     )
   }
 
+  const base: MediaTrackConstraints = {
+    echoCancellation: false,
+    noiseSuppression: false,
+    autoGainControl: false,
+  }
+  const preferred: MediaStreamConstraints = {
+    audio: deviceId === undefined ? base : { ...base, deviceId: { exact: deviceId } },
+  }
+
   try {
-    return await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-    })
+    return await navigator.mediaDevices.getUserMedia(preferred)
   } catch (error) {
-    if (error instanceof Error && error.name === 'OverconstrainedError') {
+    // 指定的设备不在了，或者设备不接受这些约束——退回默认设备重试一次，
+    // 能录上比参数漂亮重要。
+    if (
+      error instanceof Error &&
+      (error.name === 'OverconstrainedError' || error.name === 'NotFoundError')
+    ) {
       return navigator.mediaDevices.getUserMedia({ audio: true })
     }
     throw error

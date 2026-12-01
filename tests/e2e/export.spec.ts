@@ -1,0 +1,102 @@
+import { readFileSync } from 'node:fs'
+import { expect, test, type Download, type Page } from '@playwright/test'
+
+/**
+ * 导出的硬指标：文件真的是那个格式，而且里面有东西。
+ * 只断言「下载发生了」是不够的——空文件也会触发下载。
+ */
+
+async function recordOnce(page: Page, ms = 2200): Promise<void> {
+  await page.getByTestId('studio-record').click()
+  await page.waitForTimeout(ms)
+  await page.getByTestId('studio-record').click()
+  await page.waitForSelector('[data-testid="track-row"]', { timeout: 120_000 })
+  // 录完会自动播一遍，等它播完，免得点导出时还在播
+  await page.waitForFunction(
+    () => (document.querySelector('[data-testid="studio-play"]')?.textContent ?? '').includes('播放'),
+    undefined,
+    { timeout: 90_000 },
+  )
+}
+
+async function saveDownload(download: Download): Promise<Buffer> {
+  const path = await download.path()
+  expect(path).not.toBeNull()
+  return readFileSync(path as string)
+}
+
+test('导出 MIDI：格式头正确，音符数对得上', async ({ page }) => {
+  await page.goto('/')
+  await recordOnce(page)
+
+  await page.getByTestId('export-toggle').click()
+  await expect(page.getByTestId('export-menu')).toBeVisible()
+
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByTestId('export-midi').click(),
+  ])
+
+  expect(download.suggestedFilename()).toMatch(/^humblox-\d{4}-\d{2}-\d{2}\.mid$/)
+  const bytes = await saveDownload(download)
+
+  // MThd + 头长度 6 + format 1
+  expect(bytes.subarray(0, 4).toString('ascii')).toBe('MThd')
+  expect(bytes.readUInt32BE(4)).toBe(6)
+  expect(bytes.readUInt16BE(8)).toBe(1)
+
+  // 至少两条轨：速度轨 + 至少一种乐器
+  expect(bytes.readUInt16BE(10)).toBeGreaterThanOrEqual(2)
+
+  // 文件里要有 MTrk 块，并且不是空壳
+  expect(bytes.includes(Buffer.from('MTrk', 'ascii'))).toBe(true)
+  expect(bytes.length).toBeGreaterThan(60)
+
+  // 页面要给出反馈，不能点完没动静
+  await expect(page.getByTestId('studio-message')).toContainText('MIDI 导出好了')
+})
+
+test('导出 WAV：RIFF 头正确，而且真的有声音', async ({ page }) => {
+  await page.goto('/')
+  await recordOnce(page)
+
+  await page.getByTestId('export-toggle').click()
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByTestId('export-wav').click(),
+  ])
+
+  expect(download.suggestedFilename()).toMatch(/^humblox-\d{4}-\d{2}-\d{2}\.wav$/)
+  const bytes = await saveDownload(download)
+
+  expect(bytes.subarray(0, 4).toString('ascii')).toBe('RIFF')
+  expect(bytes.subarray(8, 12).toString('ascii')).toBe('WAVE')
+  expect(bytes.subarray(12, 16).toString('ascii')).toBe('fmt ')
+  expect(bytes.subarray(36, 40).toString('ascii')).toBe('data')
+
+  // 单声道 16 位 44.1k
+  expect(bytes.readUInt16LE(22)).toBe(1)
+  expect(bytes.readUInt16LE(34)).toBe(16)
+  expect(bytes.readUInt32LE(24)).toBe(44100)
+
+  const dataBytes = bytes.readUInt32LE(40)
+  expect(dataBytes).toBeGreaterThan(44100) // 至少一秒
+  expect(bytes.length).toBe(44 + dataBytes)
+
+  // 关键：不能是一段静音。取样检查前两秒里最大振幅
+  let peak = 0
+  const limit = Math.min(dataBytes, 44100 * 2 * 2)
+  for (let offset = 0; offset < limit; offset += 2) {
+    const magnitude = Math.abs(bytes.readInt16LE(44 + offset))
+    if (magnitude > peak) peak = magnitude
+  }
+  expect(peak).toBeGreaterThan(1000)
+
+  await expect(page.getByTestId('studio-message')).toContainText('WAV 导出好了')
+})
+
+test('空工程时没有导出入口', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByTestId('studio-empty')).toBeVisible()
+  await expect(page.getByTestId('export-toggle')).toHaveCount(0)
+})

@@ -20,21 +20,27 @@ export interface InstrumentDef {
   name: string
   /** 心情分组，界面上按这个归类，不按音色学名 */
   mood: string
+  /**
+   * General MIDI 程序号（0–127）。
+   * 导出 MIDI 时写进去，别的软件才会用同一种乐器演奏——
+   * 不然打开就是一片钢琴音。
+   */
+  gmProgram: number
 }
 
 export const INSTRUMENTS: readonly InstrumentDef[] = [
-  { id: 'acoustic_grand_piano', name: '钢琴', mood: '温柔' },
-  { id: 'orchestral_harp', name: '竖琴', mood: '温柔' },
-  { id: 'acoustic_guitar_steel', name: '木吉他', mood: '清新' },
-  { id: 'electric_guitar_clean', name: '电吉他', mood: '热血' },
-  { id: 'brass_section', name: '铜管', mood: '热血' },
-  { id: 'string_ensemble_1', name: '弦乐', mood: '忧郁' },
-  { id: 'electric_piano_1', name: '电钢琴', mood: '忧郁' },
-  { id: 'music_box', name: '音乐盒', mood: '空灵' },
-  { id: 'pad_2_warm', name: '合成器', mood: '空灵' },
-  { id: 'flute', name: '长笛', mood: '国风' },
-  { id: 'koto', name: '古筝', mood: '国风' },
-  { id: 'acoustic_bass', name: '贝斯', mood: '低音' },
+  { id: 'acoustic_grand_piano', name: '钢琴', mood: '温柔', gmProgram: 0 },
+  { id: 'orchestral_harp', name: '竖琴', mood: '温柔', gmProgram: 46 },
+  { id: 'acoustic_guitar_steel', name: '木吉他', mood: '清新', gmProgram: 25 },
+  { id: 'electric_guitar_clean', name: '电吉他', mood: '热血', gmProgram: 27 },
+  { id: 'brass_section', name: '铜管', mood: '热血', gmProgram: 61 },
+  { id: 'string_ensemble_1', name: '弦乐', mood: '忧郁', gmProgram: 48 },
+  { id: 'electric_piano_1', name: '电钢琴', mood: '忧郁', gmProgram: 4 },
+  { id: 'music_box', name: '音乐盒', mood: '空灵', gmProgram: 10 },
+  { id: 'pad_2_warm', name: '合成器', mood: '空灵', gmProgram: 89 },
+  { id: 'flute', name: '长笛', mood: '国风', gmProgram: 73 },
+  { id: 'koto', name: '古筝', mood: '国风', gmProgram: 107 },
+  { id: 'acoustic_bass', name: '贝斯', mood: '低音', gmProgram: 32 },
 ]
 
 export const DEFAULT_INSTRUMENT_ID = 'acoustic_grand_piano'
@@ -47,7 +53,7 @@ const SAMPLE_FILE_REGEX =
   /"([A-G]#?-?\d+)":\s*"data:audio\/[a-z0-9]+;base64,([A-Za-z0-9+/=]+)"/g
 const SEMITONES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
 
-type SamplePool = Array<[number, AudioBuffer]>
+export type SamplePool = Array<[number, AudioBuffer]>
 
 export interface InstrumentPlayback {
   stop: () => void

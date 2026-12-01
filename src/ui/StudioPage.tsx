@@ -12,7 +12,13 @@
  * - P6：主操作只有「播」和「录」两个，音色面板默认收起。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { clampStartSec, snapSec, timelineDurationSec, type Track } from '@core/timeline'
+import {
+  clampStartSec,
+  scheduleTimeline,
+  snapSec,
+  timelineDurationSec,
+  type Track,
+} from '@core/timeline'
 import { createAudioMonitor, type AudioMonitor } from '@audio/audioMonitor'
 import { createPitchTrack, type PitchTrack } from '@audio/pitchTrack'
 import { describeMicError, isEmbeddedWebView, openMicrophone } from '@audio/microphone'
@@ -23,7 +29,11 @@ import {
   isInstrumentLoaded,
 } from '@audio/instruments'
 import { playTimeline, type TimelinePlayback } from '@audio/timelinePlayback'
+import { encodeMidi } from '@core/midi'
+import { renderTimeline, renderToWav } from '@audio/render'
+import type { RawNote } from '@core/types'
 import { transcribeAudioBuffer, warmup } from '@transcribe/basicPitch'
+import { downloadBlob, todayStamp } from './download'
 import {
   appendSource,
   clearProject,
@@ -64,6 +74,8 @@ export function StudioPage(): React.JSX.Element {
   const [sensitivity, setSensitivity] = useState(0.5)
   const [silentWarning, setSilentWarning] = useState(false)
   const [engineReady, setEngineReady] = useState(false)
+  const [exportOpen, setExportOpen] = useState(false)
+  const [exporting, setExporting] = useState(false)
 
   const recorderRef = useRef<MediaRecorder | null>(null)
   const chunksRef = useRef<Blob[]>([])
@@ -445,6 +457,76 @@ export function StudioPage(): React.JSX.Element {
     [selectedTrackId, startPlayheadLoop, stopPlayback],
   )
 
+  /**
+   * 导出 MIDI：只写音符，不写声音。
+   * 好处是体积极小、能在任何音乐软件里继续编辑；代价是听不到我们这十二种音色，
+   * 对方软件会用它自己的音源演奏。
+   */
+  const handleExportMidi = useCallback(() => {
+    const file = projectRef.current
+    if (file === null) return
+
+    const scheduled = scheduleTimeline(file.tracks, sourceMap(file.sources))
+    const byInstrument = new Map<string, RawNote[]>()
+    for (const item of scheduled) {
+      if (item.notes.length === 0) continue
+      const list = byInstrument.get(item.instrumentId) ?? []
+      list.push(...item.notes)
+      byInstrument.set(item.instrumentId, list)
+    }
+
+    if (byInstrument.size === 0) {
+      setMessage('时间轴上还没有内容，先哼一段。')
+      return
+    }
+
+    const parts = [...byInstrument.entries()].map(([id, notes]) => {
+      const def = findInstrument(id)
+      return { name: def?.name ?? id, program: def?.gmProgram ?? 0, notes }
+    })
+    const noteCount = parts.reduce((sum, part) => sum + part.notes.length, 0)
+
+    const bytes = encodeMidi(parts, { title: '亨伯' })
+    downloadBlob(
+      new Blob([bytes], { type: 'audio/midi' }),
+      `humblox-${todayStamp()}.mid`,
+    )
+    setExportOpen(false)
+    setMessage(`MIDI 导出好了：${parts.length} 种乐器、${noteCount} 个音`)
+  }, [])
+
+  /**
+   * 导出 WAV：把多轨真正渲染成声音。
+   * 这一步要重新跑一遍所有音色，比 MIDI 慢，但得到的是「你听到的那个版本」。
+   */
+  const handleExportWav = useCallback(async () => {
+    const file = projectRef.current
+    if (file === null) return
+
+    setExporting(true)
+    setMessage('正在准备音色……')
+    try {
+      const result = await renderTimeline(file.tracks, sourceMap(file.sources), {
+        onProgress: (ratio) => setMessage(`正在准备音色 ${Math.round(ratio * 100)}%`),
+      })
+      if (result.samples.length === 0) {
+        setMessage('没有可导出的内容。')
+        return
+      }
+      setMessage('正在写入文件……')
+      const wav = renderToWav(result)
+      downloadBlob(new Blob([wav], { type: 'audio/wav' }), `humblox-${todayStamp()}.wav`)
+      setExportOpen(false)
+      setMessage(
+        `WAV 导出好了：${result.durationSec.toFixed(1)} 秒、44.1 kHz、${result.instrumentIds.length} 种乐器`,
+      )
+    } catch (error) {
+      setMessage(`导出失败：${error instanceof Error ? error.message : String(error)}`)
+    } finally {
+      setExporting(false)
+    }
+  }, [])
+
   const handleClear = useCallback(() => {
     if (!window.confirm('清空工程？所有录音都会消失，找不回来。')) return
     stopPlayback()
@@ -485,6 +567,41 @@ export function StudioPage(): React.JSX.Element {
           <span className="studio-count" data-testid="studio-clip-count">
             {clipCount} 块积木
           </span>
+          {clipCount > 0 && (
+            <div className="export-wrap">
+              <button
+                className="studio-text-button"
+                onClick={() => setExportOpen((open) => !open)}
+                data-testid="export-toggle"
+                aria-expanded={exportOpen}
+              >
+                导出 {exportOpen ? '▴' : '▾'}
+              </button>
+              {exportOpen && (
+                <div className="export-menu" data-testid="export-menu">
+                  <button
+                    className="export-item"
+                    onClick={() => void handleExportWav()}
+                    disabled={exporting}
+                    data-testid="export-wav"
+                  >
+                    <span className="export-name">WAV</span>
+                    <span className="export-desc">音频文件，能直接听、能发给别人</span>
+                  </button>
+                  <button
+                    className="export-item"
+                    onClick={handleExportMidi}
+                    disabled={exporting}
+                    data-testid="export-midi"
+                  >
+                    <span className="export-name">MIDI</span>
+                    <span className="export-desc">音符文件，能在别的音乐软件里继续改</span>
+                  </button>
+                  {exporting && <span className="export-busy">正在渲染，别关页面……</span>}
+                </div>
+              )}
+            </div>
+          )}
           {clipCount > 0 && (
             <button className="studio-text-button" onClick={handleClear} data-testid="studio-clear">
               清空

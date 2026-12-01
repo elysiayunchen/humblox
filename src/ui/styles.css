@@ -596,3 +596,19 @@ button.recording {
 .sing-footer a:hover {
   color: var(--accent);
 }
+
+.sing-link-button {
+  font: inherit;
+  font-size: 12px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text-dim);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.sing-link-button:hover {
+  color: var(--danger);
+}

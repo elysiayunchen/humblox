@@ -15,6 +15,13 @@ import { createPitchTrack, type PitchTrack } from '@audio/pitchTrack'
 import { describeMicError, isEmbeddedWebView, openMicrophone } from '@audio/microphone'
 import { playPiano } from '@audio/piano'
 import { transcribeAudioBuffer, warmup } from '@transcribe/basicPitch'
+import {
+  addClip,
+  clearProject,
+  loadProject,
+  type ProjectClip,
+  type ProjectFileV1,
+} from '@storage/projectStore'
 import { PitchTimeline } from './PitchTimeline'
 import { WaveformNotes } from './WaveformNotes'
 
@@ -33,6 +40,7 @@ export function SingPage(): React.JSX.Element {
   const [pitchTrack, setPitchTrack] = useState<PitchTrack | null>(null)
   const [engineReady, setEngineReady] = useState(false)
   const [silentWarning, setSilentWarning] = useState(false)
+  const [project, setProject] = useState<ProjectFileV1 | null>(null)
 
   const recorderRef = useRef<MediaRecorder | null>(null)
   const chunksRef = useRef<Blob[]>([])
@@ -54,6 +62,41 @@ export function SingPage(): React.JSX.Element {
         if (active) setEngineReady(true)
       },
     )
+    return () => {
+      active = false
+    }
+  }, [])
+
+  // 打开页面先看看工程里有没有上次哼的东西——关页不丢是 M1 的硬指标
+  useEffect(() => {
+    let active = true
+
+    void loadProject().then(async (file) => {
+      if (!active) return
+      setProject(file)
+
+      const latest = file?.clips[file.clips.length - 1]
+      if (latest === undefined) return
+
+      setNotes(latest.notes)
+      setStage('done')
+      setMessage('这是你上次哼的')
+
+      // 波形要从原始录音重建——工程里存的是录音本身，不是画好的图
+      try {
+        const data = await latest.audio.arrayBuffer()
+        const ctx = new AudioContext()
+        try {
+          const decoded = await ctx.decodeAudioData(data)
+          if (active) setWaveform(extractWaveform(decoded))
+        } finally {
+          void ctx.close()
+        }
+      } catch {
+        // 波形画不出来不影响听
+      }
+    })
+
     return () => {
       active = false
     }
@@ -96,6 +139,26 @@ export function SingPage(): React.JSX.Element {
       setNotes(result.notes)
       setWaveform(wave)
       setStage('done')
+
+      // 存进工程：关页、刷新、手滑都不会丢。存失败不影响听，所以单独包一层。
+      try {
+        const clip: ProjectClip = {
+          id: crypto.randomUUID(),
+          createdAt: Date.now(),
+          durationSec: decoded.duration,
+          audio: blob,
+          audioType: blob.type,
+          notes: result.notes,
+          transcribe: {
+            rawCount: result.rawCount,
+            inferenceMs: result.inferenceMs,
+            backend: result.engine.backend,
+          },
+        }
+        setProject(await addClip(clip))
+      } catch {
+        // 存不进去也得让人听见，忽略
+      }
 
       if (result.notes.length === 0) {
         setMessage('没听出旋律。再哼一次试试，靠近麦克风、连成一条线。')
@@ -224,6 +287,23 @@ export function SingPage(): React.JSX.Element {
     setStage('idle')
   }, [])
 
+  const handleClearProject = useCallback(() => {
+    if (!window.confirm('清空工程？里面所有录音都会被删掉，找不回来。')) return
+    void clearProject().then(() => {
+      playbackRef.current?.stop()
+      playbackRef.current = null
+      setProject(null)
+      setNotes([])
+      setWaveform(null)
+      setPitchTrack(null)
+      pitchTrackRef.current = null
+      setPeakLevel(0)
+      setSilentWarning(false)
+      setMessage('')
+      setStage('idle')
+    })
+  }, [])
+
   const inShell = isEmbeddedWebView()
 
   return (
@@ -339,6 +419,15 @@ export function SingPage(): React.JSX.Element {
         <a href="#/debug">高级信息</a>
         <span>·</span>
         <a href="#/bench">基准集录制</a>
+        {project !== null && project.clips.length > 0 && (
+          <>
+            <span>·</span>
+            <span data-testid="sing-project-count">工程 {project.clips.length} 段</span>
+            <button className="sing-link-button" onClick={handleClearProject}>
+              清空
+            </button>
+          </>
+        )}
       </footer>
     </div>
   )

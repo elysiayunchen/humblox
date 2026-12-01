@@ -59,3 +59,33 @@ test('调试台仍在 #/debug 可访问', async ({ page }) => {
   await expect(page.getByTestId('mic-env')).toBeVisible()
   await expect(page.getByTestId('engine-state')).toBeVisible()
 })
+
+/**
+ * 工程文件 v1 的硬指标：关页不丢。
+ * 这里用 reload 模拟，因为 reload 等于重新打开同一份 IndexedDB。
+ */
+test('工程文件：录完刷新，内容还在', async ({ page }) => {
+  test.setTimeout(240_000)
+
+  await page.goto('/')
+  await expect(page.getByTestId('sing-button')).toBeVisible()
+
+  await page.getByTestId('sing-button').click()
+  await page.waitForTimeout(2200)
+  await page.getByTestId('sing-button').click()
+
+  await expect(page.getByTestId('sing-result')).toBeVisible({ timeout: 120_000 })
+
+  // 存完工程计数应该出现
+  await expect(page.getByTestId('sing-project-count')).toContainText('1 段')
+  console.log('录完：工程计数 =', (await page.getByTestId('sing-project-count').textContent())?.trim())
+
+  // 刷新 = 关页重开
+  await page.reload()
+
+  await expect(page.getByTestId('sing-result')).toBeVisible({ timeout: 60_000 })
+  await expect(page.getByTestId('sing-project-count')).toContainText('1 段')
+  await expect(page.getByTestId('waveform-notes')).toBeVisible()
+  await expect(page.getByTestId('sing-replay')).toBeVisible()
+  console.log('刷新后：结果、波形、工程计数都还在')
+})

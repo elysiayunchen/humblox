@@ -90,6 +90,8 @@ export function StudioPage(): React.JSX.Element {
   const [engineReady, setEngineReady] = useState(false)
   /** 录音中的实时监控器，频谱靠它画。放 state 是因为 canvas 每帧读它 */
   const [monitor, setMonitor] = useState<AudioMonitor | null>(null)
+  /** 录音期间是否把麦克风静音。静音不是暂停：录音器照跑，录进去的是静音段 */
+  const [micMuted, setMicMuted] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
   const [exporting, setExporting] = useState(false)
   /** 可用的麦克风列表。没授权时浏览器会隐藏设备名，只能显示序号 */
@@ -97,6 +99,8 @@ export function StudioPage(): React.JSX.Element {
   const [deviceId, setDeviceId] = useState('')
 
   const recorderRef = useRef<MediaRecorder | null>(null)
+  /** 录音中的音轨。静音开关直接切 track.enabled，MediaRecorder 照录（录到的是静音） */
+  const activeStreamRef = useRef<MediaStream | null>(null)
   const chunksRef = useRef<Blob[]>([])
   const monitorRef = useRef<AudioMonitor | null>(null)
   const pitchTrackRef = useRef<PitchTrack | null>(null)
@@ -357,6 +361,8 @@ export function StudioPage(): React.JSX.Element {
     stopPlayback()
     try {
       const stream = await openMicrophone(deviceIdRef.current === '' ? undefined : deviceIdRef.current)
+      activeStreamRef.current = stream
+      setMicMuted(false)
       const recorder = new MediaRecorder(stream)
       recorderRef.current = recorder
       chunksRef.current = []
@@ -414,6 +420,21 @@ export function StudioPage(): React.JSX.Element {
       setMessage(describeMicError(error))
     }
   }, [runTranscribe, stopMonitor, stopPlayback])
+
+  /**
+   * 录音中途静音麦克风。走的是音轨的 enabled 开关：MediaRecorder 不停、
+   * 时长连续，静音期间录进去的是真正的静音段——比暂停/裁剪简单可靠得多。
+   * 静音时频谱和电平一起塌下去，用户能亲眼确认「现在录不到我的声音」。
+   */
+  const toggleMicMute = useCallback(() => {
+    setMicMuted((previous) => {
+      const next = !previous
+      for (const track of activeStreamRef.current?.getAudioTracks() ?? []) {
+        track.enabled = !next
+      }
+      return next
+    })
+  }, [])
 
   const handleMainButton = useCallback(() => {
     if (stage === 'recording') {
@@ -811,7 +832,20 @@ export function StudioPage(): React.JSX.Element {
           <div className="studio-live" data-testid="studio-live">
             <div className="studio-live-head">
               <span className="mono">{recordSec.toFixed(1)}s</span>
-              <span>{peakLevel > 0.002 ? '正在听' : '太安静了，靠近麦克风'}</span>
+              <span>
+                {micMuted
+                  ? '已静音，这段不会录进去'
+                  : peakLevel > 0.002
+                    ? '正在听'
+                    : '太安静了，靠近麦克风'}
+              </span>
+              <button
+                className={`studio-mute${micMuted ? ' muted' : ''}`}
+                onClick={toggleMicMute}
+                data-testid="studio-mute"
+              >
+                {micMuted ? '恢复录音' : '静音'}
+              </button>
             </div>
             <SpectrumMeter monitor={monitor} active={stage === 'recording'} />
             {pitchTrack !== null && <PitchTimeline track={pitchTrack} active />}

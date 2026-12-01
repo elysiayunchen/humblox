@@ -204,3 +204,24 @@ test('录音时有实时频谱，声音进没进来一眼可见', async ({ page 
   await page.getByTestId('studio-record').click()
   await expect(page.getByTestId('spectrum')).toHaveCount(0)
 })
+
+test('录音中可以静音麦克风再恢复', async ({ page }) => {
+  await page.goto('/')
+  await page.getByTestId('studio-record').click()
+  await expect(page.getByTestId('spectrum')).toBeVisible()
+
+  const mute = page.getByTestId('studio-mute')
+  await expect(mute).toHaveText('静音')
+  await mute.click()
+  await expect(mute).toHaveText('恢复录音')
+  await expect(mute).toHaveClass(/muted/)
+  // 静音后电平塌到 0，用户能亲眼确认现在录不到声音
+  await expect(page.locator('.studio-live-head')).toContainText('已静音')
+
+  await mute.click()
+  await expect(mute).toHaveText('静音')
+  // 恢复后多录一秒，太短的话转谱检不出音符、不会建轨
+  await page.waitForTimeout(1200)
+  await page.getByTestId('studio-record').click()
+  await page.waitForSelector('[data-testid="track-row"]', { timeout: 120_000 })
+})

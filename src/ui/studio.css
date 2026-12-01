@@ -762,3 +762,28 @@
   height: 72px;
   border-radius: 6px;
 }
+
+/* 录音中的静音开关：muted 时整条状态行压暗，一眼看出现在没在收声 */
+.studio-mute {
+  font: inherit;
+  font-size: 11px;
+  padding: 3px 10px;
+  margin-left: auto;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.studio-mute:hover {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.studio-mute.muted {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}

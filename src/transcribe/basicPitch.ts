@@ -133,14 +133,23 @@ export async function transcribeAudioBuffer(
   )
   const inferenceMs = performance.now() - startedAt
 
-  // 参数取 Spotify 官方示例的默认值：onset 0.25、frame 0.25、最短 5 帧
+  // 参数来自 Basic Pitch 官方 Python 默认（onset 0.5、frame 0.3、最短 127.7ms），
+  // 但最短时长取 7 帧（≈81ms）而不是 11 帧：Vocadito 40 段实测，11 帧时
+  // Precision 67% / Recall 50%（F1 57%），7 帧时 59% / 59%（F1 59%），后者更平衡。
+  // JS 版 README 示例给的 0.25/0.25/5 千万别用——真人演唱下检出音符数是标注的
+  // 两倍多，Precision 只有 35.8%。
   const events: NoteEventTime[] = noteFramesToTime(
-    addPitchBendsToNoteEvents(contours, outputToNotesPoly(frames, onsets, 0.25, 0.25, 5)),
+    addPitchBendsToNoteEvents(contours, outputToNotesPoly(frames, onsets, 0.5, 0.3, 7)),
   )
   const rawNotes = events.map(toRawNote)
 
-  // 整理：模型会把一个持续音切成十几个碎片，先合并同音高、再筛掉太弱太短的
-  const notes = pruneWeakNotes(mergeAdjacentSamePitch(rawNotes))
+  // 整理：模型会把一个持续音切成十几个碎片，先合并同音高、再筛掉太弱太短的。
+  // 力度阈值放得比默认高：辅音和气声会产出很弱的假音符，真人演唱里这类噪声
+  // 是 Precision 的主要杀手（Vocadito 实测）。
+  const notes = pruneWeakNotes(mergeAdjacentSamePitch(rawNotes), {
+    minDurationSeconds: 0.06,
+    minAmplitude: 0.08,
+  })
 
   return {
     notes,

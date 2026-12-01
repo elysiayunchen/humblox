@@ -7,7 +7,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Note as TonalNote } from 'tonal'
 import type { RawNote } from '@core/types'
-import { playNotes, type PlaybackHandle } from '@audio/preview'
+import { playNotes } from '@audio/preview'
+import { playPiano } from '@audio/piano'
 import {
   describeMicError,
   openMicrophone,
@@ -46,7 +47,7 @@ export function App(): React.JSX.Element {
 
   const recorderRef = useRef<MediaRecorder | null>(null)
   const chunksRef = useRef<Blob[]>([])
-  const playbackRef = useRef<PlaybackHandle | null>(null)
+  const playbackRef = useRef<{ stop: () => void } | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const resultRef = useRef<HTMLElement | null>(null)
 
@@ -244,7 +245,25 @@ export function App(): React.JSX.Element {
   const play = useCallback(() => {
     if (report === null) return
     playbackRef.current?.stop()
-    playbackRef.current = playNotes(report.notes)
+
+    const playback = playPiano(report.notes)
+    playbackRef.current = playback
+    if (!playback.cached) {
+      setMessage('首次加载钢琴音色（约 2.6 MB），马上就好……')
+    }
+
+    void playback.ready
+      .then(() => {
+        setMessage(`用钢琴弹出来 ${report.notes.length} 个音符`)
+      })
+      .catch((error: unknown) => {
+        // 音色挂了也得让人听见旋律，退回振荡器
+        playbackRef.current = playNotes(report.notes)
+        setStage('error')
+        setMessage(
+          `钢琴音色加载失败（${error instanceof Error ? error.message : String(error)}），已退回简单音色`,
+        )
+      })
   }, [report])
 
   const busy = stage === 'working'

@@ -261,6 +261,11 @@ export function App(): React.JSX.Element {
               ? '引擎就绪'
               : '引擎加载失败'}
         </p>
+        <p>
+          <a className="nav-link" href="#/bench">
+            去录制基准集 →
+          </a>
+        </p>
       </header>
 
       <div className="stage">

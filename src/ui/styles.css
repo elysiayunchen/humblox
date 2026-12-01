@@ -315,3 +315,58 @@ button.recording {
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
 }
+
+.nav-link {
+  font-size: 13px;
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.nav-link:hover {
+  text-decoration: underline;
+}
+
+.compare {
+  display: grid;
+  gap: 12px;
+  margin: 4px 0 18px;
+}
+
+.compare-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+
+.compare-item audio {
+  height: 34px;
+  max-width: 100%;
+}
+
+.score-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+
+.score-row button {
+  min-width: 40px;
+  padding: 6px 0;
+}
+
+.note-input {
+  width: 100%;
+  margin-top: 14px;
+  padding: 8px 12px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}

@@ -21,6 +21,7 @@
       "@core/*": ["./src/core/*"],
       "@transcribe/*": ["./src/transcribe/*"],
       "@audio/*": ["./src/audio/*"],
+      "@storage/*": ["./src/storage/*"],
       "@ui/*": ["./src/ui/*"]
     },
     "types": ["vite/client"]

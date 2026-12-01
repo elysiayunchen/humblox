@@ -16,7 +16,11 @@ import {
   type MicEnv,
 } from '@audio/microphone'
 import { createAudioMonitor, peakToDb, type AudioMonitor } from '@audio/audioMonitor'
+import { createPitchTrack, type PitchTrack } from '@audio/pitchTrack'
+import { extractWaveform, type WaveformData } from '@core/waveform'
 import { SpectrumMeter } from './SpectrumMeter'
+import { PitchTimeline } from './PitchTimeline'
+import { WaveformNotes } from './WaveformNotes'
 import { transcribeAudioBuffer, warmup, type TranscribeResult } from '@transcribe/basicPitch'
 
 type Stage = 'idle' | 'working' | 'done' | 'error'
@@ -26,6 +30,8 @@ interface Report extends TranscribeResult {
   sourceSampleRate: number
   sourceChannels: number
   wallMs: number
+  /** 画波形用的峰值包络 */
+  waveform: WaveformData
 }
 
 export function App(): React.JSX.Element {
@@ -37,11 +43,13 @@ export function App(): React.JSX.Element {
   const [micEnv, setMicEnv] = useState<MicEnv | null>(null)
   const [selectedDeviceId, setSelectedDeviceId] = useState('')
   const [monitor, setMonitor] = useState<AudioMonitor | null>(null)
+  const [pitchTrack, setPitchTrack] = useState<PitchTrack | null>(null)
   const [peakLevel, setPeakLevel] = useState(0)
   const [pitchReadout, setPitchReadout] = useState<string | null>(null)
   const [clipUrl, setClipUrl] = useState<string | null>(null)
 
   const monitorRef = useRef<AudioMonitor | null>(null)
+  const pitchTrackRef = useRef<PitchTrack | null>(null)
   const levelTimerRef = useRef<number | null>(null)
   const clipUrlRef = useRef<string | null>(null)
 
@@ -96,6 +104,7 @@ export function App(): React.JSX.Element {
           setMessage(`推理中 ${Math.round(ratio * 100)}%`)
         })
         const wallMs = performance.now() - startedAt
+        const waveform = extractWaveform(decoded)
 
         setReport({
           ...result,
@@ -103,6 +112,7 @@ export function App(): React.JSX.Element {
           sourceSampleRate,
           sourceChannels,
           wallMs,
+          waveform,
         })
         setStage('done')
         setMessage(`识别出 ${result.notes.length} 个音符`)
@@ -178,23 +188,30 @@ export function App(): React.JSX.Element {
       chunksRef.current = []
       const startedAt = performance.now()
 
-      // 监看器：频谱看能量分布，YIN 看当前音高
+      // 监看器：频谱看能量分布，音高线看旋律走向
       const audioMonitor = createAudioMonitor(stream)
       monitorRef.current = audioMonitor
       setMonitor(audioMonitor)
       setPeakLevel(0)
       setPitchReadout(null)
+
+      const track = createPitchTrack()
+      pitchTrackRef.current = track
+      setPitchTrack(track)
+
       levelTimerRef.current = window.setInterval(() => {
+        const sec = (performance.now() - startedAt) / 1000
         const peak = audioMonitor.peak()
         setPeakLevel((previous) => (peak > previous ? peak : previous))
 
         const pitch = audioMonitor.pitch()
+        track.push(sec, pitch === null ? null : pitch.hz)
+
         const noteText = pitch === null ? null : TonalNote.fromFreq(pitch.hz)
         setPitchReadout(
           pitch === null || noteText === null ? null : `${noteText} · ${pitch.hz.toFixed(1)} Hz`,
         )
 
-        const sec = (performance.now() - startedAt) / 1000
         const dbText = peak > 0.001 ? `${peakToDb(peak).toFixed(0)} dB` : '静音'
         const pitchText = noteText === null ? '' : ` · 音高 ${noteText}`
         setMessage(`正在录音 ${sec.toFixed(1)} 秒 · ${dbText}${pitchText}，哼完再点一次停止`)
@@ -368,12 +385,13 @@ export function App(): React.JSX.Element {
               </label>
             )}
 
-            {(recording || peakLevel > 0) && (
+            {(recording || peakLevel > 0 || pitchTrack !== null) && (
               <div
                 className="monitor"
                 data-testid="audio-monitor"
                 data-peak={peakLevel.toFixed(3)}
               >
+                {pitchTrack !== null && <PitchTimeline track={pitchTrack} active={recording} />}
                 <SpectrumMeter monitor={monitor} active={recording} />
                 <div className="monitor-readout">
                   <span className="mono">
@@ -448,6 +466,7 @@ export function App(): React.JSX.Element {
               来源 {report.label} · 原始 {report.sourceSampleRate} Hz·
               {report.sourceChannels === 1 ? '单声道' : `${report.sourceChannels} 声道`}
             </p>
+            <WaveformNotes waveform={report.waveform} notes={report.notes} />
             <NoteTable notes={report.notes} />
           </section>
         )}

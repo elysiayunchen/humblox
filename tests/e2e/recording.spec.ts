@@ -29,6 +29,8 @@ test('假麦克风录音能走完转谱链路', async ({ page }) => {
   const monitor = page.getByTestId('audio-monitor')
   await expect(monitor).toBeVisible()
   await expect(page.getByTestId('spectrum')).toBeVisible()
+  // 实时音高线：录音过程中就该出现，让人看见它听懂了什么
+  await expect(page.getByTestId('pitch-line')).toBeVisible()
   const peak = Number(await monitor.getAttribute('data-peak'))
   console.log('录音中峰值电平：', peak, '（0 表示麦克风没进声音）')
   console.log('音高读数：', (await page.getByTestId('pitch-readout').textContent())?.trim())
@@ -43,6 +45,9 @@ test('假麦克风录音能走完转谱链路', async ({ page }) => {
 
   // 原始录音要能回放，这是判断「录没录到」最快的一条路
   await expect(page.locator('audio')).toBeVisible()
+
+  // 波形叠加音符：录完必须能看见「这个音对应哪一段波形」
+  await expect(page.getByTestId('waveform-notes')).toBeVisible()
 
   // 录音路径会自动用钢琴回放，状态文案可能已经翻到「用钢琴弹出来」
   await expect(page.getByTestId('status')).toContainText(/识别出|用钢琴弹出来/, {

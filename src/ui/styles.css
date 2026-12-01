@@ -370,3 +370,17 @@ button.recording {
   border: 1px solid var(--border);
   border-radius: 8px;
 }
+
+.pitch-line {
+  display: block;
+  width: 100%;
+  height: 96px;
+  border-radius: 6px;
+}
+
+.waveform-notes {
+  display: block;
+  width: 100%;
+  height: 150px;
+  margin-bottom: 16px;
+}

@@ -14,6 +14,7 @@ export default defineConfig({
       '@core': resolvePath('./src/core'),
       '@transcribe': resolvePath('./src/transcribe'),
       '@audio': resolvePath('./src/audio'),
+      '@storage': resolvePath('./src/storage'),
       '@ui': resolvePath('./src/ui'),
     },
   },

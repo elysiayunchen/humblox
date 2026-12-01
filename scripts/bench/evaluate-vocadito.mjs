@@ -32,9 +32,10 @@ function hzToMidi(hz) {
   return 69 + 12 * Math.log2(hz / 440)
 }
 
-/** 递归找出所有音频与标注文件，兼容 Vocadito 包里可能的大小写差异。 */
+/** 递归找出所有音频与标注文件。跳过 macOS 打包时留下的 __MACOSX 副本。 */
 function walk(dir, predicate, out = []) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === '__MACOSX' || entry.name.startsWith('._')) continue
     const full = join(dir, entry.name)
     if (entry.isDirectory()) {
       walk(full, predicate, out)

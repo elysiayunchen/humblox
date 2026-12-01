@@ -25,11 +25,13 @@ test('假麦克风录音能走完转谱链路', async ({ page }) => {
   await page.getByRole('button', { name: '对着麦克风哼' }).click()
   await page.waitForTimeout(1200)
 
-  // 电平表必须动起来：这是「麦克风到底有没有收到声音」唯一的硬证据
-  const meter = page.getByTestId('level-meter')
-  await expect(meter).toBeVisible()
-  const peak = Number(await meter.getAttribute('data-peak'))
+  // 监看器必须动起来：频谱是「麦克风有没有收到声音」的直接证据
+  const monitor = page.getByTestId('audio-monitor')
+  await expect(monitor).toBeVisible()
+  await expect(page.getByTestId('spectrum')).toBeVisible()
+  const peak = Number(await monitor.getAttribute('data-peak'))
   console.log('录音中峰值电平：', peak, '（0 表示麦克风没进声音）')
+  console.log('音高读数：', (await page.getByTestId('pitch-readout').textContent())?.trim())
   expect(peak).toBeGreaterThan(0.001)
 
   await page.waitForTimeout(1300)

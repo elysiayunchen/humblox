@@ -14,7 +14,8 @@ import {
   probeMicrophoneEnv,
   type MicEnv,
 } from '@audio/microphone'
-import { createLevelMeter, peakToDb, type LevelMeter } from '@audio/levelMeter'
+import { createAudioMonitor, peakToDb, type AudioMonitor } from '@audio/audioMonitor'
+import { SpectrumMeter } from './SpectrumMeter'
 import { transcribeAudioBuffer, warmup, type TranscribeResult } from '@transcribe/basicPitch'
 
 type Stage = 'idle' | 'working' | 'done' | 'error'
@@ -34,11 +35,12 @@ export function App(): React.JSX.Element {
   const [engineState, setEngineState] = useState<'warming' | 'ready' | 'error'>('warming')
   const [micEnv, setMicEnv] = useState<MicEnv | null>(null)
   const [selectedDeviceId, setSelectedDeviceId] = useState('')
-  const [level, setLevel] = useState(0)
+  const [monitor, setMonitor] = useState<AudioMonitor | null>(null)
   const [peakLevel, setPeakLevel] = useState(0)
+  const [pitchReadout, setPitchReadout] = useState<string | null>(null)
   const [clipUrl, setClipUrl] = useState<string | null>(null)
 
-  const meterRef = useRef<LevelMeter | null>(null)
+  const monitorRef = useRef<AudioMonitor | null>(null)
   const levelTimerRef = useRef<number | null>(null)
   const clipUrlRef = useRef<string | null>(null)
 
@@ -123,14 +125,15 @@ export function App(): React.JSX.Element {
     [runTranscribe],
   )
 
-  const stopMeter = useCallback(() => {
-    meterRef.current?.stop()
-    meterRef.current = null
+  const stopMonitor = useCallback(() => {
+    monitorRef.current?.stop()
+    monitorRef.current = null
     if (levelTimerRef.current !== null) {
       window.clearInterval(levelTimerRef.current)
       levelTimerRef.current = null
     }
-    setLevel(0)
+    setMonitor(null)
+    setPitchReadout(null)
   }, [])
 
   const toggleRecording = useCallback(async () => {
@@ -150,17 +153,26 @@ export function App(): React.JSX.Element {
       chunksRef.current = []
       const startedAt = performance.now()
 
-      // 电平表：麦克风到底有没有收到声音，只有它说得清
-      const meter = createLevelMeter(stream)
-      meterRef.current = meter
+      // 监看器：频谱看能量分布，YIN 看当前音高
+      const audioMonitor = createAudioMonitor(stream)
+      monitorRef.current = audioMonitor
+      setMonitor(audioMonitor)
       setPeakLevel(0)
+      setPitchReadout(null)
       levelTimerRef.current = window.setInterval(() => {
-        const value = meter.read()
-        setLevel(value)
-        setPeakLevel((previous) => (value > previous ? value : previous))
+        const peak = audioMonitor.peak()
+        setPeakLevel((previous) => (peak > previous ? peak : previous))
+
+        const pitch = audioMonitor.pitch()
+        const noteText = pitch === null ? null : TonalNote.fromFreq(pitch.hz)
+        setPitchReadout(
+          pitch === null || noteText === null ? null : `${noteText} · ${pitch.hz.toFixed(1)} Hz`,
+        )
+
         const sec = (performance.now() - startedAt) / 1000
-        const dbText = value > 0.001 ? `${peakToDb(value).toFixed(0)} dB` : '静音'
-        setMessage(`正在录音 ${sec.toFixed(1)} 秒 · 电平 ${dbText}，哼完再点一次停止`)
+        const dbText = peak > 0.001 ? `${peakToDb(peak).toFixed(0)} dB` : '静音'
+        const pitchText = noteText === null ? '' : ` · 音高 ${noteText}`
+        setMessage(`正在录音 ${sec.toFixed(1)} 秒 · ${dbText}${pitchText}，哼完再点一次停止`)
       }, 100)
 
       recorder.ondataavailable = (event) => {
@@ -170,7 +182,7 @@ export function App(): React.JSX.Element {
       }
 
       recorder.onstop = () => {
-        stopMeter()
+        stopMonitor()
         for (const track of stream.getTracks()) {
           track.stop()
         }
@@ -216,11 +228,11 @@ export function App(): React.JSX.Element {
       setStage('idle')
       setMessage('正在录音 0.0 秒 · 电平静音，哼完再点一次停止')
     } catch (error) {
-      stopMeter()
+      stopMonitor()
       setStage('error')
       setMessage(describeMicError(error))
     }
-  }, [micEnv, recording, runTranscribe, selectedDeviceId, stopMeter])
+  }, [micEnv, recording, runTranscribe, selectedDeviceId, stopMonitor])
 
   // 识别完成后把结果滚进视野。窗口小的时候结果在下方，不滚过去就像什么都没发生。
   useEffect(() => {
@@ -310,18 +322,19 @@ export function App(): React.JSX.Element {
 
             {(recording || peakLevel > 0) && (
               <div
-                className="level-row"
-                data-testid="level-meter"
-                data-level={level.toFixed(3)}
+                className="monitor"
+                data-testid="audio-monitor"
                 data-peak={peakLevel.toFixed(3)}
               >
-                <span>电平</span>
-                <div className="level-bar">
-                  <span style={{ width: `${Math.min(level * 140, 100)}%` }} />
+                <SpectrumMeter monitor={monitor} active={recording} />
+                <div className="monitor-readout">
+                  <span className="mono">
+                    {peakLevel > 0.001 ? `${peakToDb(peakLevel).toFixed(0)} dB` : '静音'}
+                  </span>
+                  <span className="mono" data-testid="pitch-readout">
+                    {pitchReadout ?? '音高 —'}
+                  </span>
                 </div>
-                <span className="mono">
-                  {peakLevel > 0.001 ? `峰值 ${peakToDb(peakLevel).toFixed(0)} dB` : '静音'}
-                </span>
               </div>
             )}
 

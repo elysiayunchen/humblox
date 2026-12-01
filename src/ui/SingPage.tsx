@@ -582,9 +582,6 @@ export function SingPage(): React.JSX.Element {
       </main>
 
       <footer className="sing-footer">
-        <a href="#/debug">高级信息</a>
-        <span>·</span>
-        <a href="#/bench">基准集录制</a>
         {project !== null && countClips(project) > 0 && (
           <>
             <span>·</span>

@@ -21,7 +21,12 @@ import {
 } from '@core/timeline'
 import { createAudioMonitor, type AudioMonitor } from '@audio/audioMonitor'
 import { createPitchTrack, type PitchTrack } from '@audio/pitchTrack'
-import { describeMicError, isEmbeddedWebView, openMicrophone } from '@audio/microphone'
+import {
+  describeMicError,
+  isEmbeddedWebView,
+  openMicrophone,
+  probeMicrophoneEnv,
+} from '@audio/microphone'
 import {
   DEFAULT_INSTRUMENT_ID,
   INSTRUMENTS,
@@ -76,6 +81,9 @@ export function StudioPage(): React.JSX.Element {
   const [engineReady, setEngineReady] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
   const [exporting, setExporting] = useState(false)
+  /** 可用的麦克风列表。没授权时浏览器会隐藏设备名，只能显示序号 */
+  const [micDevices, setMicDevices] = useState<Array<{ deviceId: string; label: string }>>([])
+  const [deviceId, setDeviceId] = useState('')
 
   const recorderRef = useRef<MediaRecorder | null>(null)
   const chunksRef = useRef<Blob[]>([])
@@ -94,8 +102,22 @@ export function StudioPage(): React.JSX.Element {
   const instrumentIdRef = useRef(DEFAULT_INSTRUMENT_ID)
   const sensitivityRef = useRef(0.5)
   const projectRef = useRef<ProjectFileV2 | null>(null)
+  /** 录音是在回调里触发的，读 state 会拿到旧值 */
+  const deviceIdRef = useRef('')
 
   projectRef.current = project
+
+  // 拿一次麦克风列表。机器上常有多个输入（内置麦、耳麦、虚拟设备），
+  // 选错那个的表现就是「怎么哼都没反应」，所以这个下拉必须有
+  useEffect(() => {
+    let active = true
+    void probeMicrophoneEnv().then((env) => {
+      if (active) setMicDevices(env.devices)
+    })
+    return () => {
+      active = false
+    }
+  }, [])
 
   useEffect(() => {
     void warmup().then(
@@ -275,7 +297,7 @@ export function StudioPage(): React.JSX.Element {
     setMessage('')
     stopPlayback()
     try {
-      const stream = await openMicrophone()
+      const stream = await openMicrophone(deviceIdRef.current === '' ? undefined : deviceIdRef.current)
       const recorder = new MediaRecorder(stream)
       recorderRef.current = recorder
       chunksRef.current = []
@@ -769,14 +791,39 @@ export function StudioPage(): React.JSX.Element {
             />
             <span className="mono">{sensitivity.toFixed(2)}</span>
           </label>
+          <label className="studio-mic">
+            <span>麦克风</span>
+            <select
+              value={deviceId}
+              onChange={(event) => {
+                setDeviceId(event.target.value)
+                deviceIdRef.current = event.target.value
+              }}
+              disabled={stage === 'recording'}
+              data-testid="studio-mic-device"
+              aria-label="麦克风设备"
+              title="机器上有多个输入时，选错的那个表现就是「怎么哼都没反应」"
+            >
+              <option value="">系统默认</option>
+              {micDevices.map((device, index) => (
+                <option
+                  key={device.deviceId === '' ? `slot-${index}` : device.deviceId}
+                  value={device.deviceId}
+                >
+                  {device.label}
+                </option>
+              ))}
+            </select>
+          </label>
+
           <p className="studio-message" data-testid="studio-message">
             {message}
           </p>
-          <div className="studio-links">
-            <a href="#/sing">极简模式</a>
-            <span>·</span>
-            <a href="#/debug">高级信息</a>
-          </div>
+          {/*
+            这里原来挂着「极简模式 / 高级信息」两个链接，等于在界面上摆了一道
+            「我该用哪个」的选择题。产品只有一个界面，其他页面是排查用的，
+            用地址直接进，不在界面上露脸。
+          */}
         </div>
 
         {silentWarning && (

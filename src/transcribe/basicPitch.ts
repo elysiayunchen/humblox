@@ -1,0 +1,161 @@
+/**
+ * Basic Pitch 转谱封装。
+ *
+ * 这一层只做三件事：把任意采样率的音频喂成模型要的格式、跑推理、把结果
+ * 换成项目自己的 RawNote。乐理层面的处理（调性、量化、贴调）不在这里。
+ *
+ * 模型的硬性要求：22050 Hz、单声道。传别的采样率会直接抛错，所以必须先重采样。
+ */
+import {
+  BasicPitch,
+  addPitchBendsToNoteEvents,
+  noteFramesToTime,
+  outputToNotesPoly,
+  type NoteEventTime,
+} from '@spotify/basic-pitch'
+import { getBackend } from '@tensorflow/tfjs'
+import type { RawNote } from '@core/types'
+import { mergeAdjacentSamePitch, pruneWeakNotes } from '@core/merge'
+
+/** Basic Pitch 只接受这个采样率。 */
+export const MODEL_SAMPLE_RATE = 22050
+
+/** 模型文件相对站点根的位置，构建后从 public 原样拷过去。 */
+const MODEL_PATH = 'models/basic-pitch/model.json'
+
+export interface EngineStats {
+  /** 模型图加载耗时，毫秒 */
+  modelLoadMs: number
+  /** tfjs 实际使用的后端。webgl 表示有 GPU 加速，cpu 表示在裸算 */
+  backend: string
+}
+
+export interface TranscribeResult {
+  notes: RawNote[]
+  /** 整理之前的音符数。它和 notes.length 的比值就是「碎片率」，M0 的观察指标之一。 */
+  rawCount: number
+  /** 纯推理耗时，毫秒，不含重采样与模型加载 */
+  inferenceMs: number
+  /** 送入模型的音频时长，毫秒 */
+  audioMs: number
+  engine: EngineStats
+}
+
+let enginePromise: Promise<BasicPitch> | null = null
+let engineStats: EngineStats = { modelLoadMs: 0, backend: 'unknown' }
+
+/**
+ * 模型只加载一次：整个页面生命周期内复用同一个 GraphModel。
+ * 模型约 900 KB，首次加载后由 HTTP 缓存接管。
+ *
+ * 注意 modelLoadMs 只覆盖「把图读进来」，不含 tfjs 首次建 WebGL 上下文与
+ * 编译算子的开销——那笔账落在第一次推理里，所以要靠预热摊掉，别让它
+ * 污染 M0 的性能数字。
+ */
+function getEngine(): Promise<BasicPitch> {
+  if (enginePromise === null) {
+    const startedAt = performance.now()
+    const modelUrl = new URL(MODEL_PATH, document.baseURI).href
+    const engine = new BasicPitch(modelUrl)
+    enginePromise = engine.model.then(() => {
+      engineStats = {
+        modelLoadMs: performance.now() - startedAt,
+        backend: getBackend(),
+      }
+      return engine
+    })
+  }
+  return enginePromise
+}
+
+/**
+ * 重采样到 22050 Hz 单声道。
+ * OfflineAudioContext 会在渲染时自动混声道并重采样，比手写重采样器可靠。
+ */
+async function toModelInput(buffer: AudioBuffer): Promise<AudioBuffer> {
+  if (buffer.numberOfChannels === 1 && buffer.sampleRate === MODEL_SAMPLE_RATE) {
+    return buffer
+  }
+  const frames = Math.max(Math.ceil(buffer.duration * MODEL_SAMPLE_RATE), 1)
+  const ctx = new OfflineAudioContext(1, frames, MODEL_SAMPLE_RATE)
+  const source = ctx.createBufferSource()
+  source.buffer = buffer
+  source.connect(ctx.destination)
+  source.start()
+  return ctx.startRendering()
+}
+
+let warmupPromise: Promise<void> | null = null
+
+/**
+ * 预热：先拿静音跑一遍完整推理，把 tfjs 建 WebGL 上下文、编译算子这些一次性
+ * 开销挪到用户真正操作之前。不预热的话，第一段哼唱的耗时会被这笔开销放大十倍
+ * （实测 16.7 秒对 1.8 秒），而 M0 要测的是稳态性能。
+ *
+ * 幂等：同一个页面里重复调用只会真跑一次。
+ */
+export function warmup(): Promise<void> {
+  if (warmupPromise === null) {
+    warmupPromise = (async () => {
+      const engine = await getEngine()
+      const silence = new Float32Array(MODEL_SAMPLE_RATE)
+      await engine.evaluateModel(
+        silence,
+        () => undefined,
+        () => undefined,
+      )
+    })()
+  }
+  return warmupPromise
+}
+
+export async function transcribeAudioBuffer(
+  buffer: AudioBuffer,
+  onProgress?: (ratio: number) => void,
+): Promise<TranscribeResult> {
+  const engine = await getEngine()
+  const input = await toModelInput(buffer)
+
+  // evaluateModel 是分批回调的，每批只给一段结果，必须自己累积
+  const frames: number[][] = []
+  const onsets: number[][] = []
+  const contours: number[][] = []
+
+  const startedAt = performance.now()
+  await engine.evaluateModel(
+    input,
+    (batchFrames, batchOnsets, batchContours) => {
+      frames.push(...batchFrames)
+      onsets.push(...batchOnsets)
+      contours.push(...batchContours)
+    },
+    (ratio) => onProgress?.(ratio),
+  )
+  const inferenceMs = performance.now() - startedAt
+
+  // 参数取 Spotify 官方示例的默认值：onset 0.25、frame 0.25、最短 5 帧
+  const events: NoteEventTime[] = noteFramesToTime(
+    addPitchBendsToNoteEvents(contours, outputToNotesPoly(frames, onsets, 0.25, 0.25, 5)),
+  )
+  const rawNotes = events.map(toRawNote)
+
+  // 整理：模型会把一个持续音切成十几个碎片，先合并同音高、再筛掉太弱太短的
+  const notes = pruneWeakNotes(mergeAdjacentSamePitch(rawNotes))
+
+  return {
+    notes,
+    rawCount: rawNotes.length,
+    inferenceMs,
+    audioMs: input.duration * 1000,
+    engine: engineStats,
+  }
+}
+
+function toRawNote(event: NoteEventTime): RawNote {
+  return {
+    startSeconds: event.startTimeSeconds,
+    durSeconds: event.durationSeconds,
+    midi: event.pitchMidi,
+    amplitude: event.amplitude,
+  }
+}

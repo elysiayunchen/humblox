@@ -1,0 +1,304 @@
+/**
+ * M0 验证页。
+ *
+ * 这不是产品界面，是给开发用的技术验证台：喂一段音频进去，看 Basic Pitch
+ * 吐出什么音符、花了多少时间。真正的「哼唱台」在 M1 做，走 P4 的三步魔法。
+ */
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Note as TonalNote } from 'tonal'
+import type { RawNote } from '@core/types'
+import { playNotes, type PlaybackHandle } from '@audio/preview'
+import { transcribeAudioBuffer, warmup, type TranscribeResult } from '@transcribe/basicPitch'
+
+type Stage = 'idle' | 'working' | 'done' | 'error'
+
+interface Report extends TranscribeResult {
+  label: string
+  sourceSampleRate: number
+  sourceChannels: number
+  wallMs: number
+}
+
+export function App(): React.JSX.Element {
+  const [stage, setStage] = useState<Stage>('idle')
+  const [message, setMessage] = useState('等待输入')
+  const [report, setReport] = useState<Report | null>(null)
+  const [recording, setRecording] = useState(false)
+  const [engineState, setEngineState] = useState<'warming' | 'ready' | 'error'>('warming')
+
+  const recorderRef = useRef<MediaRecorder | null>(null)
+  const chunksRef = useRef<Blob[]>([])
+  const playbackRef = useRef<PlaybackHandle | null>(null)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+
+  // 页面一打开就把模型读进来并预热，别让第一次哼唱背上初始化开销
+  useEffect(() => {
+    let active = true
+    warmup().then(
+      () => {
+        if (active) setEngineState('ready')
+      },
+      () => {
+        if (active) setEngineState('error')
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const runTranscribe = useCallback(async (data: ArrayBuffer, label: string) => {
+    setStage('working')
+    setReport(null)
+    setMessage('解码音频……')
+
+    const decodeCtx = new AudioContext()
+    try {
+      const decoded = await decodeCtx.decodeAudioData(data)
+      const sourceSampleRate = decoded.sampleRate
+      const sourceChannels = decoded.numberOfChannels
+
+      setMessage('加载模型并推理……')
+      const startedAt = performance.now()
+      const result = await transcribeAudioBuffer(decoded, (ratio) => {
+        setMessage(`推理中 ${Math.round(ratio * 100)}%`)
+      })
+      const wallMs = performance.now() - startedAt
+
+      setReport({
+        ...result,
+        label,
+        sourceSampleRate,
+        sourceChannels,
+        wallMs,
+      })
+      setStage('done')
+      setMessage(`识别出 ${result.notes.length} 个音符`)
+    } catch (error) {
+      setStage('error')
+      setMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      void decodeCtx.close()
+    }
+  }, [])
+
+  const handleFile = useCallback(
+    async (file: File) => {
+      const data = await file.arrayBuffer()
+      await runTranscribe(data, file.name)
+    },
+    [runTranscribe],
+  )
+
+  const toggleRecording = useCallback(async () => {
+    if (recording) {
+      recorderRef.current?.stop()
+      return
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false },
+      })
+      const recorder = new MediaRecorder(stream)
+      recorderRef.current = recorder
+      chunksRef.current = []
+
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) {
+          chunksRef.current.push(event.data)
+        }
+      }
+
+      recorder.onstop = () => {
+        for (const track of stream.getTracks()) {
+          track.stop()
+        }
+        setRecording(false)
+        const blob = new Blob(chunksRef.current, { type: recorder.mimeType })
+        void blob.arrayBuffer().then((data) => runTranscribe(data, '麦克风录音'))
+      }
+
+      recorder.start()
+      setRecording(true)
+      setStage('idle')
+      setMessage('正在录音，哼完再点一次停止')
+    } catch (error) {
+      setStage('error')
+      setMessage(error instanceof Error ? error.message : String(error))
+    }
+  }, [recording, runTranscribe])
+
+  const play = useCallback(() => {
+    if (report === null) return
+    playbackRef.current?.stop()
+    playbackRef.current = playNotes(report.notes)
+  }, [report])
+
+  const busy = stage === 'working'
+
+  return (
+    <div className="shell">
+      <header className="masthead">
+        <h1>亨伯 · M0 转谱验证</h1>
+        <p>喂一段哼唱进去，看它转出什么音符、花了多长时间。</p>
+        <p className="status" data-testid="engine-state" data-state={engineState}>
+          {engineState === 'warming'
+            ? '引擎预热中……'
+            : engineState === 'ready'
+              ? '引擎就绪'
+              : '引擎加载失败'}
+        </p>
+      </header>
+
+      <div className="stage">
+        <section className="panel">
+          <h2>输入</h2>
+          <p className="hint">
+            WAV、MP3、M4A、WebM 都行。采样率与声道的转换由程序处理，不用事先准备。
+          </p>
+
+          <div className="row">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="audio/*"
+              hidden
+              onChange={(event) => {
+                const file = event.target.files?.[0]
+                if (file) void handleFile(file)
+                event.target.value = ''
+              }}
+            />
+            <button
+              className="primary"
+              disabled={busy || recording}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              选一段音频
+            </button>
+            <button
+              className={recording ? 'recording' : ''}
+              disabled={busy}
+              onClick={() => void toggleRecording()}
+            >
+              {recording ? '停止录音' : '对着麦克风哼'}
+            </button>
+            <button disabled={report === null} onClick={play}>
+              试听结果
+            </button>
+          </div>
+
+          <p className={`status${stage === 'error' ? ' error' : ''}`} data-testid="status">
+            {message}
+          </p>
+
+          {report !== null && (
+            <dl
+              className="metrics"
+              data-testid="metrics"
+              data-inference-ms={Math.round(report.inferenceMs)}
+              data-audio-ms={Math.round(report.audioMs)}
+              data-raw-count={report.rawCount}
+              data-note-count={report.notes.length}
+              data-backend={report.engine.backend}
+              data-model-load-ms={Math.round(report.engine.modelLoadMs)}
+            >
+              <div className="metric">
+                <dt>音频时长</dt>
+                <dd>{(report.audioMs / 1000).toFixed(2)} s</dd>
+              </div>
+              <div className="metric">
+                <dt>推理耗时</dt>
+                <dd>{(report.inferenceMs / 1000).toFixed(2)} s</dd>
+              </div>
+              <div className="metric">
+                <dt>实时倍率</dt>
+                <dd>{(report.audioMs / Math.max(report.inferenceMs, 1)).toFixed(1)}×</dd>
+              </div>
+              <div className="metric">
+                <dt>音符数</dt>
+                <dd>{report.notes.length}</dd>
+              </div>
+              <div className="metric">
+                <dt>原始碎片</dt>
+                <dd>
+                  {report.rawCount} → {report.notes.length}
+                </dd>
+              </div>
+              <div className="metric">
+                <dt>引擎</dt>
+                <dd style={{ fontSize: 13 }}>{report.engine.backend}</dd>
+              </div>
+            </dl>
+          )}
+        </section>
+
+        {report !== null && (
+          <section className="panel">
+            <h2>识别结果</h2>
+            <p className="hint">
+              来源 {report.label} · 原始 {report.sourceSampleRate} Hz·
+              {report.sourceChannels === 1 ? '单声道' : `${report.sourceChannels} 声道`}
+            </p>
+            <NoteTable notes={report.notes} />
+          </section>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function NoteTable({ notes }: { notes: readonly RawNote[] }): React.JSX.Element {
+  if (notes.length === 0) {
+    return <p className="status">一个音符都没识别到。</p>
+  }
+
+  const maxDur = Math.max(...notes.map((note) => note.durSeconds))
+  const lastNote = notes[notes.length - 1]
+
+  return (
+    <table className="notes">
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>起点</th>
+          <th>时长</th>
+          <th>音高</th>
+          <th>音分</th>
+          <th>波形</th>
+        </tr>
+      </thead>
+      <tbody>
+        {notes.map((note, index) => {
+          const cents = Math.round((note.midi - Math.round(note.midi)) * 100)
+          return (
+            <tr
+              key={`${index}-${note.startSeconds}`}
+              data-testid="note-row"
+              data-midi={Math.round(note.midi)}
+              data-start={note.startSeconds.toFixed(3)}
+            >
+              <td>{index + 1}</td>
+              <td>{note.startSeconds.toFixed(2)}</td>
+              <td>{note.durSeconds.toFixed(2)}</td>
+              <td>{TonalNote.fromMidi(Math.round(note.midi))}</td>
+              <td>{cents > 0 ? `+${cents}` : cents}</td>
+              <td>
+                <div className="pitch-bar">
+                  <span style={{ width: `${(note.durSeconds / maxDur) * 100}%` }} />
+                </div>
+              </td>
+            </tr>
+          )
+        })}
+      </tbody>
+      {lastNote !== undefined && (
+        <caption className="status" style={{ textAlign: 'left', paddingTop: 10 }}>
+          共 {notes.length} 个音符，最后一个结束于
+          {(lastNote.startSeconds + lastNote.durSeconds).toFixed(2)} 秒
+        </caption>
+      )}
+    </table>
+  )
+}

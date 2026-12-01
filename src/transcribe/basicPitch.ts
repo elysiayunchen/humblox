@@ -16,6 +16,7 @@ import {
 import { getBackend } from '@tensorflow/tfjs'
 import type { RawNote } from '@core/types'
 import { mergeAdjacentSamePitch, pruneWeakNotes } from '@core/merge'
+import { sensitivityToParams, type TranscribeParams } from '@core/sensitivity'
 
 /** Basic Pitch 只接受这个采样率。 */
 export const MODEL_SAMPLE_RATE = 22050
@@ -30,6 +31,17 @@ export interface EngineStats {
   backend: string
 }
 
+export interface TranscribeOptions {
+  /**
+   * 灵敏度，0 到 1。默认 0.5。
+   * 0 = 只留明确的音（少而准），1 = 细节都收进来（多而全）。
+   * 界面上是一根滑杆，对应到模型的检出阈值与最短音符长度。
+   */
+  sensitivity?: number
+}
+
+export type { TranscribeParams }
+
 export interface TranscribeResult {
   notes: RawNote[]
   /** 整理之前的音符数。它和 notes.length 的比值就是「碎片率」，M0 的观察指标之一。 */
@@ -39,7 +51,9 @@ export interface TranscribeResult {
   /** 送入模型的音频时长，毫秒 */
   audioMs: number
   engine: EngineStats
+  params: TranscribeParams
 }
+
 
 let enginePromise: Promise<BasicPitch> | null = null
 let engineStats: EngineStats = { modelLoadMs: 0, backend: 'unknown' }
@@ -112,6 +126,7 @@ export function warmup(): Promise<void> {
 export async function transcribeAudioBuffer(
   buffer: AudioBuffer,
   onProgress?: (ratio: number) => void,
+  options: TranscribeOptions = {},
 ): Promise<TranscribeResult> {
   const engine = await getEngine()
   const input = await toModelInput(buffer)
@@ -133,13 +148,13 @@ export async function transcribeAudioBuffer(
   )
   const inferenceMs = performance.now() - startedAt
 
-  // 参数来自 Basic Pitch 官方 Python 默认（onset 0.5、frame 0.3、最短 127.7ms），
-  // 但最短时长取 7 帧（≈81ms）而不是 11 帧：Vocadito 40 段实测，11 帧时
-  // Precision 67% / Recall 50%（F1 57%），7 帧时 59% / 59%（F1 59%），后者更平衡。
-  // JS 版 README 示例给的 0.25/0.25/5 千万别用——真人演唱下检出音符数是标注的
-  // 两倍多，Precision 只有 35.8%。
+  // 参数走灵敏度映射，默认 0.5 对应 M0 实测出的最优点
+  const params = sensitivityToParams(options.sensitivity ?? 0.5)
   const events: NoteEventTime[] = noteFramesToTime(
-    addPitchBendsToNoteEvents(contours, outputToNotesPoly(frames, onsets, 0.5, 0.3, 7)),
+    addPitchBendsToNoteEvents(
+      contours,
+      outputToNotesPoly(frames, onsets, params.onsetThreshold, 0.3, params.minNoteLengthFrames),
+    ),
   )
   const rawNotes = events.map(toRawNote)
 
@@ -157,6 +172,7 @@ export async function transcribeAudioBuffer(
     inferenceMs,
     audioMs: input.duration * 1000,
     engine: engineStats,
+    params,
   }
 }
 

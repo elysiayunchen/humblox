@@ -61,9 +61,39 @@ test('调试台仍在 #/debug 可访问', async ({ page }) => {
 })
 
 /**
- * 工程文件 v1 的硬指标：关页不丢。
- * 这里用 reload 模拟，因为 reload 等于重新打开同一份 IndexedDB。
+ * 灵敏度滑杆：拖一下就该用新参数重转，但**不能**在工程里多出一段。
+ * 重转复用同一个 clip id，这条断言就是守住那个复用逻辑。
  */
+test('灵敏度滑杆：拖动后重新转谱，工程段数不增加', async ({ page }) => {
+  test.setTimeout(240_000)
+
+  await page.goto('/')
+  await page.getByTestId('sing-button').click()
+  await page.waitForTimeout(2200)
+  await page.getByTestId('sing-button').click()
+  await expect(page.getByTestId('sing-result')).toBeVisible({ timeout: 120_000 })
+
+  const before = (await page.getByTestId('sing-sensitivity-value').textContent())?.trim()
+  await expect(page.getByTestId('sing-project-count')).toContainText('1 段')
+
+  // React 监听的是 input 事件，直接改 value 不会触发（它有自己的 value tracker），
+  // 必须走原生 setter 再手动派发。
+  await page.getByTestId('sing-sensitivity').evaluate((node) => {
+    const input = node as HTMLInputElement
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+    setter?.call(input, '1')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+
+  await expect(page.getByTestId('sing-sensitivity-value')).toHaveText('1.00')
+  console.log(`灵敏度：${before} → 1.00`)
+
+  // 等防抖 + 重转跑完
+  await page.waitForTimeout(4000)
+  await expect(page.getByTestId('sing-result')).toBeVisible()
+  await expect(page.getByTestId('sing-project-count')).toContainText('1 段')
+  console.log('重转完成：工程仍是 1 段（没有因为拖滑杆多出片段）')
+})
 test('工程文件：录完刷新，内容还在', async ({ page }) => {
   test.setTimeout(240_000)
 

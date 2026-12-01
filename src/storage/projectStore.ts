@@ -20,8 +20,10 @@ export interface ProjectClip {
   /** 原始录音，永不覆盖 */
   audio: Blob
   audioType: string
-  /** 转出来的音符，单位秒 */
+  /** 转谱结果，单位秒 */
   notes: RawNote[]
+  /** 转谱时用的灵敏度 0–1。v1 的老数据没有这个字段，读的时候按默认 0.5 处理 */
+  sensitivity?: number
   /** 转谱当时的引擎信息，方便以后复现和排查 */
   transcribe: {
     rawCount: number

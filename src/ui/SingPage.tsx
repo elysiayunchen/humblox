@@ -41,6 +41,7 @@ export function SingPage(): React.JSX.Element {
   const [engineReady, setEngineReady] = useState(false)
   const [silentWarning, setSilentWarning] = useState(false)
   const [project, setProject] = useState<ProjectFileV1 | null>(null)
+  const [sensitivity, setSensitivity] = useState(0.5)
 
   const recorderRef = useRef<MediaRecorder | null>(null)
   const chunksRef = useRef<Blob[]>([])
@@ -50,6 +51,13 @@ export function SingPage(): React.JSX.Element {
   const autoStopRef = useRef<number | null>(null)
   const playbackRef = useRef<{ stop: () => void } | null>(null)
   const startedAtRef = useRef(0)
+  /** 灵敏度也存一份 ref：重转是在定时器里触发的，读 state 会拿到闭包里的旧值 */
+  const sensitivityRef = useRef(0.5)
+  /** 最近一次录音，改灵敏度时用它重新转谱，不用重录 */
+  const lastBlobRef = useRef<Blob | null>(null)
+  /** 当前片段在工程里的 id。重转用同一个 id，避免每拖一下滑杆就多出一段 */
+  const currentClipIdRef = useRef<string | null>(null)
+  const retranscribeTimerRef = useRef<number | null>(null)
 
   // 页面一打开就把模型读进来并预热，别让第一次哼唱等初始化
   useEffect(() => {
@@ -81,6 +89,13 @@ export function SingPage(): React.JSX.Element {
       setNotes(latest.notes)
       setStage('done')
       setMessage('这是你上次哼的')
+
+      // 把灵敏度和原始录音也接回来，这样直接拖滑杆就能重转，不用重录
+      const restoredSensitivity = latest.sensitivity ?? 0.5
+      setSensitivity(restoredSensitivity)
+      sensitivityRef.current = restoredSensitivity
+      lastBlobRef.current = latest.audio
+      currentClipIdRef.current = latest.id
 
       // 波形要从原始录音重建——工程里存的是录音本身，不是画好的图
       try {
@@ -119,7 +134,8 @@ export function SingPage(): React.JSX.Element {
     stopTicker()
   }, [stopTicker])
 
-  const runTranscribe = useCallback(async (blob: Blob) => {
+  const runTranscribe = useCallback(async (blob: Blob, clipId?: string) => {
+    lastBlobRef.current = blob
     setStage('working')
     setMessage('正在听懂你哼的旋律……')
 
@@ -133,22 +149,28 @@ export function SingPage(): React.JSX.Element {
         void decodeCtx.close()
       }
 
-      const result = await transcribeAudioBuffer(decoded)
+      const usedSensitivity = sensitivityRef.current
+      const result = await transcribeAudioBuffer(decoded, undefined, {
+        sensitivity: usedSensitivity,
+      })
       const wave = extractWaveform(decoded)
 
       setNotes(result.notes)
       setWaveform(wave)
       setStage('done')
 
-      // 存进工程：关页、刷新、手滑都不会丢。存失败不影响听，所以单独包一层。
+      // 存进工程。重转复用同一个 id——不然每拖一下滑杆工程里就多一段。
+      const id = clipId ?? crypto.randomUUID()
+      currentClipIdRef.current = id
       try {
         const clip: ProjectClip = {
-          id: crypto.randomUUID(),
+          id,
           createdAt: Date.now(),
           durationSec: decoded.duration,
           audio: blob,
           audioType: blob.type,
           notes: result.notes,
+          sensitivity: usedSensitivity,
           transcribe: {
             rawCount: result.rawCount,
             inferenceMs: result.inferenceMs,
@@ -161,7 +183,7 @@ export function SingPage(): React.JSX.Element {
       }
 
       if (result.notes.length === 0) {
-        setMessage('没听出旋律。再哼一次试试，靠近麦克风、连成一条线。')
+        setMessage('没听出旋律。把灵敏度往右拉一点，或者再哼一次。')
         return
       }
 
@@ -169,11 +191,11 @@ export function SingPage(): React.JSX.Element {
       const playback = playPiano(result.notes)
       playbackRef.current = playback
       setMessage(
-        playback.cached ? '听听看，这是钢琴弹的' : '正在准备钢琴，马上就好……',
+        playback.cached ? `听听看，${result.notes.length} 个音` : '正在准备钢琴，马上就好……',
       )
       void playback.ready
         .then(() => {
-          setMessage('听听看，这是钢琴弹的')
+          setMessage(`听听看，${result.notes.length} 个音`)
         })
         .catch(() => {
           setMessage('钢琴音色加载失败，检查一下音色文件在不在')
@@ -183,6 +205,28 @@ export function SingPage(): React.JSX.Element {
       setMessage(error instanceof Error ? error.message : String(error))
     }
   }, [])
+
+  /**
+   * 拖滑杆 → 拿刚才那段录音重转 → 直接弹出来。
+   * 用 450ms 防抖：拖的过程中不跑，停手才跑一次，不然推理会把主线程占满。
+   */
+  const handleSensitivityChange = useCallback(
+    (value: number) => {
+      setSensitivity(value)
+      sensitivityRef.current = value
+
+      if (retranscribeTimerRef.current !== null) {
+        window.clearTimeout(retranscribeTimerRef.current)
+      }
+      retranscribeTimerRef.current = window.setTimeout(() => {
+        const blob = lastBlobRef.current
+        if (blob !== null) {
+          void runTranscribe(blob, currentClipIdRef.current ?? undefined)
+        }
+      }, 450)
+    },
+    [runTranscribe],
+  )
 
   const startRecording = useCallback(async () => {
     setSilentWarning(false)
@@ -277,6 +321,12 @@ export function SingPage(): React.JSX.Element {
   const reset = useCallback(() => {
     playbackRef.current?.stop()
     playbackRef.current = null
+    if (retranscribeTimerRef.current !== null) {
+      window.clearTimeout(retranscribeTimerRef.current)
+      retranscribeTimerRef.current = null
+    }
+    lastBlobRef.current = null
+    currentClipIdRef.current = null
     setNotes([])
     setWaveform(null)
     setPitchTrack(null)
@@ -385,6 +435,29 @@ export function SingPage(): React.JSX.Element {
               </div>
             )}
             {waveform !== null && <WaveformNotes waveform={waveform} notes={notes} />}
+
+            <div className="sing-tune" data-testid="sing-tune">
+              <div className="sing-tune-head">
+                <span>灵敏度</span>
+                <span className="mono" data-testid="sing-sensitivity-value">
+                  {sensitivity.toFixed(2)}
+                </span>
+              </div>
+              <input
+                type="range"
+                min="0"
+                max="1"
+                step="0.05"
+                value={sensitivity}
+                onChange={(event) => handleSensitivityChange(Number(event.target.value))}
+                data-testid="sing-sensitivity"
+                aria-label="灵敏度"
+              />
+              <div className="sing-tune-ends">
+                <span>只留清楚的音</span>
+                <span>细节都收进来</span>
+              </div>
+            </div>
 
             <div className="sing-actions">
               <button onClick={replay} data-testid="sing-replay">

@@ -78,45 +78,69 @@ export function App(): React.JSX.Element {
     }
   }, [])
 
-  const runTranscribe = useCallback(async (data: ArrayBuffer, label: string) => {
-    setStage('working')
-    setReport(null)
-    setMessage('解码音频……')
+  const runTranscribe = useCallback(
+    async (data: ArrayBuffer, label: string, autoPlay = false) => {
+      setStage('working')
+      setReport(null)
+      setMessage('解码音频……')
 
-    const decodeCtx = new AudioContext()
-    try {
-      const decoded = await decodeCtx.decodeAudioData(data)
-      const sourceSampleRate = decoded.sampleRate
-      const sourceChannels = decoded.numberOfChannels
+      const decodeCtx = new AudioContext()
+      try {
+        const decoded = await decodeCtx.decodeAudioData(data)
+        const sourceSampleRate = decoded.sampleRate
+        const sourceChannels = decoded.numberOfChannels
 
-      setMessage('加载模型并推理……')
-      const startedAt = performance.now()
-      const result = await transcribeAudioBuffer(decoded, (ratio) => {
-        setMessage(`推理中 ${Math.round(ratio * 100)}%`)
-      })
-      const wallMs = performance.now() - startedAt
+        setMessage('加载模型并推理……')
+        const startedAt = performance.now()
+        const result = await transcribeAudioBuffer(decoded, (ratio) => {
+          setMessage(`推理中 ${Math.round(ratio * 100)}%`)
+        })
+        const wallMs = performance.now() - startedAt
 
-      setReport({
-        ...result,
-        label,
-        sourceSampleRate,
-        sourceChannels,
-        wallMs,
-      })
-      setStage('done')
-      setMessage(`识别出 ${result.notes.length} 个音符`)
-    } catch (error) {
-      setStage('error')
-      const raw = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
-      setMessage(
-        /decode|unable|encoding/i.test(raw)
-          ? `这段音频解不开（${raw}）。浏览器录出来的格式可能不被支持，改用上传 WAV 文件试试。`
-          : raw,
-      )
-    } finally {
-      void decodeCtx.close()
-    }
-  }, [])
+        setReport({
+          ...result,
+          label,
+          sourceSampleRate,
+          sourceChannels,
+          wallMs,
+        })
+        setStage('done')
+        setMessage(`识别出 ${result.notes.length} 个音符`)
+
+        // P4 的三步魔法：哼完就该直接听到钢琴版，不该再让人点一次按钮。
+        // 只对录音路径自动播；上传文件时还要先看指标，保持手动。
+        if (autoPlay && result.notes.length > 0) {
+          playbackRef.current?.stop()
+          const playback = playPiano(result.notes)
+          playbackRef.current = playback
+          setMessage(
+            playback.cached
+              ? `用钢琴弹出来 ${result.notes.length} 个音符`
+              : '首次加载钢琴音色，马上就好……',
+          )
+          void playback.ready
+            .then(() => {
+              setMessage(`用钢琴弹出来 ${result.notes.length} 个音符`)
+            })
+            .catch(() => {
+              playbackRef.current = playNotes(result.notes)
+              setMessage('钢琴音色加载失败，已退回简单音色')
+            })
+        }
+      } catch (error) {
+        setStage('error')
+        const raw = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+        setMessage(
+          /decode|unable|encoding/i.test(raw)
+            ? `这段音频解不开（${raw}）。浏览器录出来的格式可能不被支持，改用上传 WAV 文件试试。`
+            : raw,
+        )
+      } finally {
+        void decodeCtx.close()
+      }
+    },
+    [],
+  )
 
   const handleFile = useCallback(
     async (file: File) => {
@@ -216,7 +240,7 @@ export function App(): React.JSX.Element {
           `录到 ${recordedSec.toFixed(1)} 秒、${(blob.size / 1024).toFixed(0)} KB（${blob.type || '未知格式'}），正在解码……`,
         )
         void blob.arrayBuffer().then(
-          (data) => runTranscribe(data, '麦克风录音'),
+          (data) => runTranscribe(data, '麦克风录音', true),
           () => {
             setStage('error')
             setMessage('录音数据读不出来，换个浏览器再试。')

@@ -44,7 +44,10 @@ test('假麦克风录音能走完转谱链路', async ({ page }) => {
   // 原始录音要能回放，这是判断「录没录到」最快的一条路
   await expect(page.locator('audio')).toBeVisible()
 
-  await expect(page.getByTestId('status')).toContainText('识别出', { timeout: 90_000 })
+  // 录音路径会自动用钢琴回放，状态文案可能已经翻到「用钢琴弹出来」
+  await expect(page.getByTestId('status')).toContainText(/识别出|用钢琴弹出来/, {
+    timeout: 90_000,
+  })
 
   const rows = page.getByTestId('note-row')
   const count = await rows.count()

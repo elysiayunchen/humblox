@@ -514,7 +514,7 @@ function MicStatus({ env }: { env: MicEnv | null }): React.JSX.Element {
       {env.embeddedWebView && (
         <strong>
           当前页面被套在 {env.runtime} 里，不是独立的系统浏览器。这种壳默认不弹麦克风权限框——
-          把地址 http://127.0.0.1:5273 复制到 Chrome 地址栏重新打开。
+          把当前页面的地址复制到系统浏览器的地址栏重新打开。
         </strong>
       )}
       {!env.embeddedWebView && !env.secureContext && (

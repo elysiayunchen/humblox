@@ -131,7 +131,7 @@ export async function probeMicrophoneEnv(): Promise<MicEnv> {
 export async function openMicrophone(deviceId?: string): Promise<MediaStream> {
   if (typeof navigator.mediaDevices?.getUserMedia !== 'function') {
     throw new Error(
-      '这个页面拿不到麦克风接口。请用 http://127.0.0.1:5273 或 https 地址打开；如果是在应用内预览面板里，改用系统浏览器。',
+      '这个页面拿不到麦克风接口。请用 localhost 或 https 地址打开；如果是在应用内预览面板里，改用系统浏览器。',
     )
   }
 
@@ -178,7 +178,7 @@ export function describeMicError(error: unknown): string {
     case 'OverconstrainedError':
       return '麦克风不支持请求的参数。已尝试退回默认设置，仍然失败就换一个设备。'
     case 'SecurityError':
-      return '页面不是安全上下文，浏览器禁用了麦克风。必须用 http://127.0.0.1 或 https 打开。'
+      return '页面不是安全上下文，浏览器禁用了麦克风。必须用 localhost（127.0.0.1）或 https 打开。'
     case 'AbortError':
       return '麦克风启动被中断，再点一次试试。'
     default:

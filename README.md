@@ -6,7 +6,7 @@
 **English:** hum a melody and hear it on an instrument, then stitch clips together like building blocks to make a song. No music theory required.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Status: M0](https://img.shields.io/badge/status-M0%20in%20progress-orange.svg)](docs/PLAN.md)
+[![Status: M2](https://img.shields.io/badge/status-M2%20in%20progress-orange.svg)](docs/PLAN.md)
 
 ## 这是什么
 
@@ -31,7 +31,7 @@ humblox 的目标只有一句话：**默认界面上不出现任何乐理概念�
 | 里程碑 | 目标 | 状态 |
 | :--- | :--- | :--- |
 | M0 | 技术验证：浏览器里哼唱转音符的准确率与速度 | 完成 |
-| M1 | 魔法瞬间：哼一段，听到钢琴版 | 交付完成，待真人验收 |
+| M1 | 魔法瞬间：哼一段，听到钢琴版 | 交付完成，待真人验收（低音区识别待解） |
 | M2 | 积木拼接：乐器、片段、拼歌板、导出 | 进行中（拼歌板与 WAV/MIDI 导出已落地，片段架未做） |
 | M3 | 乐理隐身：自动找调、对拍、跨片段贴合 | 未开始 |
 | M4 | 一键伴奏：和弦、低音、鼓点、风格 | 未开始 |
@@ -47,7 +47,9 @@ M1 交付完成、M2 进行中。现在能做的是：哼一段 → 自动转谱
 
 M0 的实测结论：浏览器里转谱可行，Vocadito 40 段真人演唱 F1 59%，30 倍实时。
 
-还没做的：导出 WAV/MIDI（M2 收尾）、自动找调与对拍（M3）、一键伴奏（M4）。
+还没做的：片段架、工程文件导出、撤销（M2 收尾），自动找调与对拍（M3），一键伴奏（M4），离线与双语（M5）。
+
+已拍板的设计取舍与实测数据都在[技术决策](docs/DECISIONS.md)里，改设计先看它。
 
 ### 三个入口
 
@@ -61,7 +63,7 @@ M0 的实测结论：浏览器里转谱可行，Vocadito 40 段真人演唱 F1 5
 
 ## 本地运行
 
-需要 Node 20 以上（开发环境用 22）与 pnpm。
+需要 Node 20 以上（开发环境用 22）与 pnpm（开发环境用 11）。
 
 **最省事的方式**：双击 `start-humblox.bat`。它会装依赖（首次）、起服务器、自动打开浏览器，关掉那个黑窗口就停止。
 
@@ -75,7 +77,7 @@ pnpm test:e2e     # 浏览器端转谱测试，用本机已装的 Chrome
 pnpm build        # 生产构建
 ```
 
-M0 期间的验证页就是 `pnpm dev` 打开的第一个页面：选一段音频或对着麦克风哼一段，看识别出的音符、推理耗时和碎片率。
+打开后第一个页面是工作台。开发用的验证台在 `/#/debug`：选一段音频或对着麦克风哼一段，看识别出的音符、推理耗时和碎片率。
 
 合成测试音可以随时重新生成（`pnpm bench:fixtures`），升级转谱引擎后记得同步模型（`pnpm sync:model`）。
 
@@ -92,6 +94,7 @@ pnpm fetch:instruments   # 缺哪个补哪个，--force 全部重下
 - [使用说明](docs/GUIDE.md)：给用的人看，从哼第一段到拼出成品的完整操作
 - [调研报告](docs/RESEARCH.md)：同类产品、可用的开源项目、技术路线与许可证要点
 - [开发计划](docs/PLAN.md)：产品定位、设计原则、技术方案、里程碑与验收标准
+- [技术决策](docs/DECISIONS.md)：已拍板的设计取舍与实测数据，含验收总纲
 
 ## 许可证
 

@@ -231,29 +231,32 @@ export function BenchPage(): React.JSX.Element {
 
       // 顺手推一份到 dev server，直接落到项目的 data/bench/ 目录。
       // 这样不用等人点导出，agent 读文件就能拿到录音和结果。
-      try {
-        await fetch('/__bench/save', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            id: entry.id,
-            index: entry.index,
-            group: entry.group,
-            createdAt: entry.createdAt,
-            durationSec: entry.durationSec,
-            notes: entry.notes,
-            rawCount: entry.rawCount,
-            inferenceMs: entry.inferenceMs,
-            audioMs: entry.audioMs,
-            backend: entry.backend,
-            score: entry.score,
-            comment: entry.comment,
-            audioType: entry.audio.type,
-            audioBase64: await blobToBase64(entry.audio),
-          }),
-        })
-      } catch {
-        // 生产环境没有这个端点；IndexedDB 已经存住了，不影响
+      // 只在开发服务器下发（D-007）：生产构建里这段会被整段去掉，录音不离开浏览器。
+      if (import.meta.env.DEV) {
+        try {
+          await fetch('/__bench/save', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              id: entry.id,
+              index: entry.index,
+              group: entry.group,
+              createdAt: entry.createdAt,
+              durationSec: entry.durationSec,
+              notes: entry.notes,
+              rawCount: entry.rawCount,
+              inferenceMs: entry.inferenceMs,
+              audioMs: entry.audioMs,
+              backend: entry.backend,
+              score: entry.score,
+              comment: entry.comment,
+              audioType: entry.audio.type,
+              audioBase64: await blobToBase64(entry.audio),
+            }),
+          })
+        } catch {
+          // 落盘失败不影响使用，IndexedDB 已经存住了
+        }
       }
 
       await refresh()

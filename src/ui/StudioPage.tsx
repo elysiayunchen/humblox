@@ -312,30 +312,36 @@ export function StudioPage(): React.JSX.Element {
        * 开发期把这一段的原始音频和转谱结果打到项目目录。
        * 页面的工程数据存在 IndexedDB 里，我在外面读不到——用户说「漏了很多音」时，
        * 手里没有一段真实录音，只能拿公开数据集猜。有了这条通道就能直接看。
-       * 生产构建没有这个端点，失败就算了。
+       *
+       * 只在开发服务器下发，并且必须用 import.meta.env.DEV 挡住：
+       * 生产构建里这段会被整段去掉，录音不会以任何形式离开浏览器。
+       * 「音频不上传」是产品承诺，不能指望静态站上端点 404 来兜——
+       * 2026-12-01 验收时抓到过生产版每次录音都往 /__studio/save 发一次请求。
        */
-      void (async () => {
-        try {
-          const audioBase64 = await blobToBase64(blob)
-          await fetch('/__studio/save', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              durationSec: decoded.duration,
-              sensitivity: sensitivityRef.current,
-              mode: result.mode,
-              params: result.params,
-              rawCount: result.rawCount,
-              inferenceMs: result.inferenceMs,
-              backend: result.engine.backend,
-              audioBase64,
-              notes: result.notes,
-            }),
-          })
-        } catch {
-          // 生产环境没有这个端点，忽略
-        }
-      })()
+      if (import.meta.env.DEV) {
+        void (async () => {
+          try {
+            const audioBase64 = await blobToBase64(blob)
+            await fetch('/__studio/save', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                durationSec: decoded.duration,
+                sensitivity: sensitivityRef.current,
+                mode: result.mode,
+                params: result.params,
+                rawCount: result.rawCount,
+                inferenceMs: result.inferenceMs,
+                backend: result.engine.backend,
+                audioBase64,
+                notes: result.notes,
+              }),
+            })
+          } catch {
+            // 落盘失败不影响使用，忽略
+          }
+        })()
+      }
       const added = next.tracks[next.tracks.length - 1]
       if (added !== undefined) setSelectedTrackId(added.id)
       setStage('idle')

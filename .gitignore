@@ -31,9 +31,12 @@ Thumbs.db
 # local scratch
 .tmp/
 
-# 外部评测数据集：体积大、不随应用分发（PLAN 5.4）。用 scripts/bench/fetch-vocadito.mjs 取
+# 外部评测数据集：体积大、不随应用分发（PLAN 6.8）。
+# 取法：到 https://zenodo.org/records/5578807 下载 vocadito.zip，解压到 data/vocadito/，
+# 再跑 node scripts/bench/evaluate-vocadito.mjs
 data/
 
 # 乐器音色：十二种合计约 29 MB，不进版本库。
 # 取法：node scripts/fetch-instruments.mjs
 public/instruments/*.js
+public/instruments/*.part

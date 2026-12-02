@@ -1,11 +1,39 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { FRAME_MS, sensitivityToParams } from '@core/sensitivity'
+import { DEFAULT_SENSITIVITY, FRAME_MS, sensitivityToParams } from '@core/sensitivity'
 
 describe('sensitivityToParams', () => {
-  it('默认 0.5 落在 M0 实测出的最优点上', () => {
+  it('0.5 是 M0 在 Vocadito 上 F1 最高的点：阈值 0.5、最短 7 帧', () => {
     const params = sensitivityToParams(0.5)
     expect(params.onsetThreshold).toBeCloseTo(0.5, 3)
     expect(params.minNoteLengthFrames).toBe(7)
+  })
+
+  it('默认灵敏度只有一个来源：DEFAULT_SENSITIVITY，取 0.6', () => {
+    expect(DEFAULT_SENSITIVITY).toBe(0.6)
+    // 0.6 对应 onset 0.476 / 最短 6 帧（约 70ms）
+    expect(sensitivityToParams(DEFAULT_SENSITIVITY)).toMatchObject({
+      onsetThreshold: 0.476,
+      minNoteLengthFrames: 6,
+    })
+    expect(sensitivityToParams(Number.NaN).sensitivity).toBe(DEFAULT_SENSITIVITY)
+  })
+
+  it('两个页面的初始灵敏度都引用这个常量，不许再手写数字', () => {
+    const uiDir = fileURLToPath(new URL('../../src/ui', import.meta.url))
+    for (const file of ['SingPage.tsx', 'StudioPage.tsx']) {
+      const source = readFileSync(join(uiDir, file), 'utf8')
+      expect(source, `${file} 应引用 DEFAULT_SENSITIVITY`).toContain('DEFAULT_SENSITIVITY')
+      // 回归：2026-12-01 两个页面各写了 useState(0.5)，界面实际停在 0.50，而注释和说明书是 0.6
+      expect(source, `${file} 的灵敏度初始值不该是字面量`).not.toMatch(
+        /setSensitivity\] = useState\(\d/,
+      )
+      expect(source, `${file} 的灵敏度 ref 初始值不该是字面量`).not.toMatch(
+        /sensitivityRef = useRef\(\d/,
+      )
+    }
   })
 
   it('越松越容易检出：阈值降、最短长度减', () => {

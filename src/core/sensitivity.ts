@@ -17,7 +17,13 @@ export interface TranscribeParams {
 export const FRAME_MS = 1000 / (22050 / 256)
 
 /**
- * 默认取 0.6，而不是 F1 最高的那个点。
+ * 默认灵敏度。
+ *
+ * 界面的初始值、传参缺省时的兜底值、使用说明里写的数字，全都引用这一个常量。
+ * 2026-12-01 出过一次「界面 0.50、注释 0.6、说明书 0.60」三处打架的事故，
+ * 原因就是页面里各写了一个字面量——所以以后不许再手写这个数。
+ *
+ * 取 0.6，而不是 F1 最高的那个点。
  *
  * 0.5 在 Vocadito 上 F1 最高（59.0% / 召回 59.3%），但那是「唱歌」数据。
  * 实际用起来，用户最先抱怨的是**漏音**而不是多出假音——漏掉的音是听不出来的损失，
@@ -26,9 +32,11 @@ export const FRAME_MS = 1000 / (22050 / 256)
  * 0.6 对应 onset 0.476 / 最短 6 帧（约 70ms），召回约高 2-3 个点，精确度只掉一点。
  * 两端仍留余量：最严 onset 0.62 / 11 帧（约 128ms），最松 onset 0.38 / 3 帧（约 35ms）。
  */
+export const DEFAULT_SENSITIVITY = 0.6
+
 export function sensitivityToParams(sensitivity: number): TranscribeParams {
   // NaN 或 Infinity 一律当作默认值，别把离谱参数喂给模型
-  const safe = Number.isFinite(sensitivity) ? sensitivity : 0.6
+  const safe = Number.isFinite(sensitivity) ? sensitivity : DEFAULT_SENSITIVITY
   const clamped = Math.min(Math.max(safe, 0), 1)
   return {
     sensitivity: clamped,

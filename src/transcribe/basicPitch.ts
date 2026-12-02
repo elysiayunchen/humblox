@@ -16,7 +16,7 @@ import {
 import { getBackend } from '@tensorflow/tfjs'
 import type { RawNote } from '@core/types'
 import { fuseNoteStreams, mergeAdjacentSamePitch, pruneWeakNotes } from '@core/merge'
-import { sensitivityToParams, type TranscribeParams } from '@core/sensitivity'
+import { DEFAULT_SENSITIVITY, sensitivityToParams, type TranscribeParams } from '@core/sensitivity'
 import { notesFromPitchFrames } from '@core/pitchSegments'
 
 /** Basic Pitch 只接受这个采样率。 */
@@ -34,7 +34,7 @@ export interface EngineStats {
 
 export interface TranscribeOptions {
   /**
-   * 灵敏度，0 到 1。默认 0.5。
+   * 灵敏度，0 到 1。界面会传当前滑杆值；不传时用 DEFAULT_SENSITIVITY。
    * 0 = 只留明确的音（少而准），1 = 细节都收进来（多而全）。
    * 界面上是一根滑杆，对应到模型的检出阈值与最短音符长度。
    */
@@ -56,9 +56,8 @@ export interface TranscribeResult {
   engine: EngineStats
   params: TranscribeParams
   /** 这次用的是哪种取音方式 */
-  mode: 'onset' | 'pitch' | 'fuse' | 'fuse'
+  mode: 'onset' | 'pitch' | 'fuse'
 }
-
 
 let enginePromise: Promise<BasicPitch> | null = null
 let engineStats: EngineStats = { modelLoadMs: 0, backend: 'unknown' }
@@ -153,8 +152,8 @@ export async function transcribeAudioBuffer(
   )
   const inferenceMs = performance.now() - startedAt
 
-  // 参数走灵敏度映射，默认 0.5 对应 M0 实测出的最优点
-  const params = sensitivityToParams(options.sensitivity ?? 0.6)
+  // 参数走灵敏度映射。界面会显式传当前滑杆值；不传时用默认灵敏度（同一个常量，见 @core/sensitivity）
+  const params = sensitivityToParams(options.sensitivity ?? DEFAULT_SENSITIVITY)
   const mode = options.mode ?? 'onset'
 
   const onsetNotes = (): RawNote[] => {

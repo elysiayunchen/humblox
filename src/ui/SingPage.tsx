@@ -13,6 +13,7 @@ import { extractWaveform, type WaveformData } from '@core/waveform'
 import { createAudioMonitor, type AudioMonitor } from '@audio/audioMonitor'
 import { createPitchTrack, type PitchTrack } from '@audio/pitchTrack'
 import { describeMicError, isEmbeddedWebView, openMicrophone } from '@audio/microphone'
+import { DEFAULT_SENSITIVITY } from '@core/sensitivity'
 import {
   DEFAULT_INSTRUMENT_ID,
   INSTRUMENTS,
@@ -51,7 +52,7 @@ export function SingPage(): React.JSX.Element {
   const [engineReady, setEngineReady] = useState(false)
   const [silentWarning, setSilentWarning] = useState(false)
   const [project, setProject] = useState<ProjectFileV2 | null>(null)
-  const [sensitivity, setSensitivity] = useState(0.5)
+  const [sensitivity, setSensitivity] = useState(DEFAULT_SENSITIVITY)
   const [instrumentId, setInstrumentId] = useState(DEFAULT_INSTRUMENT_ID)
 
   const recorderRef = useRef<MediaRecorder | null>(null)
@@ -63,7 +64,7 @@ export function SingPage(): React.JSX.Element {
   const playbackRef = useRef<{ stop: () => void } | null>(null)
   const startedAtRef = useRef(0)
   /** 灵敏度也存一份 ref：重转是在定时器里触发的，读 state 会拿到闭包里的旧值 */
-  const sensitivityRef = useRef(0.5)
+  const sensitivityRef = useRef(DEFAULT_SENSITIVITY)
   /** 音色同理：播放可能在回调里触发，读 state 会拿到旧值 */
   const instrumentIdRef = useRef(DEFAULT_INSTRUMENT_ID)
   /** 最近一次录音，改灵敏度时用它重新转谱，不用重录 */
@@ -104,7 +105,7 @@ export function SingPage(): React.JSX.Element {
       setMessage('这是你上次哼的')
 
       // 把灵敏度和原始录音也接回来，这样直接拖滑杆就能重转，不用重录
-      const restoredSensitivity = latest.sensitivity ?? 0.5
+      const restoredSensitivity = latest.sensitivity ?? DEFAULT_SENSITIVITY
       setSensitivity(restoredSensitivity)
       sensitivityRef.current = restoredSensitivity
       lastBlobRef.current = latest.audio

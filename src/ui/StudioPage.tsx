@@ -36,6 +36,7 @@ import {
 } from '@audio/instruments'
 import { playTimeline, type TimelinePlayback } from '@audio/timelinePlayback'
 import { encodeMidi } from '@core/midi'
+import { DEFAULT_SENSITIVITY } from '@core/sensitivity'
 import { renderTimeline, renderToWav } from '@audio/render'
 import type { RawNote } from '@core/types'
 import { transcribeAudioBuffer, warmup } from '@transcribe/basicPitch'
@@ -85,7 +86,7 @@ export function StudioPage(): React.JSX.Element {
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null)
   const [instrumentId, setInstrumentId] = useState(DEFAULT_INSTRUMENT_ID)
   const [paletteOpen, setPaletteOpen] = useState(false)
-  const [sensitivity, setSensitivity] = useState(0.5)
+  const [sensitivity, setSensitivity] = useState(DEFAULT_SENSITIVITY)
   const [silentWarning, setSilentWarning] = useState(false)
   const [engineReady, setEngineReady] = useState(false)
   /** 录音中的实时监控器，频谱靠它画。放 state 是因为 canvas 每帧读它 */
@@ -115,7 +116,7 @@ export function StudioPage(): React.JSX.Element {
   const playheadRef = useRef<HTMLDivElement | null>(null)
   const pxPerSecRef = useRef(PX_PER_SEC)
   const instrumentIdRef = useRef(DEFAULT_INSTRUMENT_ID)
-  const sensitivityRef = useRef(0.5)
+  const sensitivityRef = useRef(DEFAULT_SENSITIVITY)
   const projectRef = useRef<ProjectFileV2 | null>(null)
   /** 录音是在回调里触发的，读 state 会拿到旧值 */
   const deviceIdRef = useRef('')

@@ -7,6 +7,7 @@
  */
 import { useCallback, useRef, useState } from 'react'
 import { clampStartSec, snapSec, type Track, type TrackClip } from '@core/timeline'
+import { findInstrument } from '@audio/instruments'
 import type { ProjectSource } from '@storage/projectStore'
 
 /** 轨头宽度，px。时间刻度尺要从这里开始对齐 */
@@ -429,23 +430,9 @@ function ClipNotes(props: {
   )
 }
 
-/** 音色显示名。UI 层不该 import instruments 的具体表，但这里只要一个名字。 */
+/** 音色显示名。只认音色表这一份，不在界面层另抄一张——抄了就会各改各的。 */
 function instrumentName(id: string): string {
-  const map: Record<string, string> = {
-    acoustic_grand_piano: '钢琴',
-    orchestral_harp: '竖琴',
-    acoustic_guitar_steel: '木吉他',
-    electric_guitar_clean: '电吉他',
-    brass_section: '铜管',
-    string_ensemble_1: '弦乐',
-    electric_piano_1: '电钢琴',
-    music_box: '音乐盒',
-    pad_2_warm: '合成器',
-    flute: '长笛',
-    koto: '古筝',
-    acoustic_bass: '贝斯',
-  }
-  return map[id] ?? '钢琴'
+  return findInstrument(id)?.name ?? '钢琴'
 }
 
 /** 时间刻度尺。整秒带数字，半秒只有短刻度。 */

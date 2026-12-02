@@ -17,6 +17,15 @@ export const DEFAULT_BPM = 120
 /** 每四分音符多少 tick。480 是行业常见精度。 */
 export const DEFAULT_PPQ = 480
 
+/**
+ * 写音符用的通道，从 0 数。
+ *
+ * 跳过 9 号：General MIDI 把第 10 通道（从 1 数）固定给鼓组，
+ * 乐器一多，落在上面的那条轨在别的软件里会被架子鼓弹出来。
+ * humblox 一共十二种音色，跳掉一个也够用。
+ */
+const NOTE_CHANNELS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15]
+
 /** 字段名和时间轴的 RawNote 一致，可以直接传进来，不用再映射一遍。 */
 export interface MidiNoteEvent {
   /** 起点，秒 */
@@ -149,7 +158,7 @@ export function encodeMidi(
 
   /* ---------- 后面每部分一条轨 ---------- */
   for (const [index, part] of parts.entries()) {
-    const channel = index % 16
+    const channel = NOTE_CHANNELS[index % NOTE_CHANNELS.length] ?? 0
     const nameBytes = textBytes(part.name)
     const events: RawEvent[] = [
       { tick: 0, order: 0, bytes: [0xff, 0x03, nameBytes.length, ...nameBytes] },

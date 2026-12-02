@@ -78,6 +78,20 @@ describe('MIDI 文件结构', () => {
     expect(parsed.tracks[1]?.program).toBe(46)
     expect(parsed.tracks[2]?.program).toBe(32)
   })
+
+  it('通道 10 留给鼓组：十二种乐器各占一个通道，谁都不会落到它上面', () => {
+    const parts = Array.from({ length: 12 }, (_, index) => ({
+      name: `乐器${index}`,
+      program: index,
+      notes: [note(0, 1, 60)],
+    }))
+    const parsed = readMidi(encodeMidi(parts))
+    const channels = parsed.tracks.flatMap((track) => track.notes.map((item) => item.channel))
+    expect(channels).toHaveLength(12)
+    expect(new Set(channels).size).toBe(12)
+    // 通道从 0 数，第 10 通道（GM 鼓组）就是 9
+    expect(channels).not.toContain(9)
+  })
 })
 
 describe('MIDI 里的音符', () => {

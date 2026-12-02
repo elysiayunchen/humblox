@@ -1,0 +1,6 @@
+# pnpm 11 默认不执行依赖的构建脚本；没在这里表态的包会让 pnpm install 直接失败（退出码 1），
+# 之后每次 pnpm test / pnpm exec 还会多打一段「install that runs before scripts failed」的警告。
+# pnpm 10 的 onlyBuiltDependencies / ignoredBuiltDependencies 在 11 里已被这个 allowBuilds 取代，写了也不生效。
+# core-js 的 postinstall 只是打印赞助横幅，明确拒绝即可。
+allowBuilds:
+  core-js: false

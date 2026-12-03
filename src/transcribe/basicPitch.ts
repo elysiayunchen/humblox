@@ -15,6 +15,12 @@ import {
 } from '@spotify/basic-pitch'
 import { getBackend } from '@tensorflow/tfjs'
 import type { RawNote } from '@core/types'
+import {
+  conditionForTranscription,
+  measureNoise,
+  pruneNotesBelowNoise,
+  type NoiseProfile,
+} from '@core/denoise'
 import { fuseNoteStreams, mergeAdjacentSamePitch, pruneWeakNotes } from '@core/merge'
 import { DEFAULT_SENSITIVITY, sensitivityToParams, type TranscribeParams } from '@core/sensitivity'
 import { notesFromPitchFrames } from '@core/pitchSegments'
@@ -57,6 +63,8 @@ export interface TranscribeResult {
   params: TranscribeParams
   /** 这次用的是哪种取音方式 */
   mode: 'onset' | 'pitch' | 'fuse'
+  /** 送进模型之前测到的底噪画像。界面据此判断要不要提醒「环境太吵」 */
+  noise: NoiseProfile
 }
 
 let enginePromise: Promise<BasicPitch> | null = null
@@ -135,6 +143,14 @@ export async function transcribeAudioBuffer(
   const engine = await getEngine()
   const input = await toModelInput(buffer)
 
+  /*
+   * 进模型之前先过一遍底噪治理（见 @core/denoise）。
+   *
+   * 只处理这一份拷贝：input 可能是调用方传进来的原始录音，工程里存的、
+   * 波形上画的都必须还是没动过的那一版（P5：原声永存）。
+   */
+  const conditioned = conditionForTranscription(input.getChannelData(0), input.sampleRate)
+
   // evaluateModel 是分批回调的，每批只给一段结果，必须自己累积
   const frames: number[][] = []
   const onsets: number[][] = []
@@ -142,7 +158,7 @@ export async function transcribeAudioBuffer(
 
   const startedAt = performance.now()
   await engine.evaluateModel(
-    input,
+    conditioned.samples,
     (batchFrames, batchOnsets, batchContours) => {
       frames.push(...batchFrames)
       onsets.push(...batchOnsets)
@@ -203,10 +219,29 @@ export async function transcribeAudioBuffer(
    * pitch 切分是按「段」给的，4 帧只有 46ms——沿用 60ms 会把刚切出来的音全扔了，
    * 实测召回直接掉到 42%。这一层不能用同一套尺子。
    */
+  /*
+   * 吵的录音先过一道复核再整理：降噪之后模型偶尔还会「顺着旋律编」出一个音，
+   * 回到处理后的音频里量一下那个音高上还有没有东西、力度够不够。先筛再合并，
+   * 否则一个鬼音夹在两个同音高的碎片中间，会把它们挡住、合不起来（实测：G4
+   * 被 220 Hz 的鬼音切成三段）。干净的录音这一步整个跳过——「现在还行」的
+   * 那条路径一点不动。
+   */
+  const consistent =
+    conditioned.noise.denoised && rawNotes.length > 0
+      ? pruneNotesBelowNoise(
+          rawNotes,
+          conditioned.samples,
+          input.sampleRate,
+          measureNoise(conditioned.samples, input.sampleRate).floorDb,
+          // 吵的录音只认唱得明确的音：鬼音的力度在 0.3 上下，真旋律在 0.8 上下
+          { minAmplitude: 0.5 },
+        )
+      : rawNotes
+
   const notes =
     mode === 'fuse'
-      ? rawNotes
-      : pruneWeakNotes(mergeAdjacentSamePitch(rawNotes), {
+      ? consistent
+      : pruneWeakNotes(mergeAdjacentSamePitch(consistent), {
           minDurationSeconds: mode === 'pitch' ? 0.03 : 0.06,
           minAmplitude: mode === 'pitch' ? 0.12 : 0.08,
         })
@@ -219,6 +254,7 @@ export async function transcribeAudioBuffer(
     engine: engineStats,
     params,
     mode,
+    noise: conditioned.noise,
   }
 }
 

@@ -47,6 +47,14 @@ export interface TranscribeOptions {
   sensitivity?: number
   /** 怎么从模型输出里取音符：onset 靠起音检测，pitch 只看逐帧音高 */
   mode?: 'onset' | 'pitch' | 'fuse'
+  /**
+   * 强制做「逐音复核」，即使底噪测出来很干净。
+   *
+   * 给深度清洗用：分离之后那段音频看起来干净（SNR 能到 40dB 以上），按默认
+   * 规则会直接旁路复核，可是分离残留的机器音（比如没被吃掉的 220Hz）照样能
+   * 骗出假音。清洗过的东西一律复核一遍，不然会在"更干净"之后反而多出几个音。
+   */
+  forceVerify?: boolean
 }
 
 export type { TranscribeParams }
@@ -226,15 +234,24 @@ export async function transcribeAudioBuffer(
    * 被 220 Hz 的鬼音切成三段）。干净的录音这一步整个跳过——「现在还行」的
    * 那条路径一点不动。
    */
+  /*
+   * 力度门槛要看「音频是怎么来的」。
+   *
+   * 降噪后的录音：鬼音在 0.3 上下、真旋律在 0.8 上下，0.5 这条线分得很开。
+   * 分离后的人声轨：整条链路上电平被压过（实测人声比原混音低 1~4dB），
+   * 真旋律的力度普遍掉到 0.35~0.45，还按 0.5 砍会把一半真音当成鬼音删掉
+   * ——实测 21 个音被砍到 12 个。所以这一档只留 0.25 兜底，主要靠「那个频点上
+   * 还有没有声音」来判断。
+   */
+  const amplitudeFloor = options.forceVerify === true ? 0.25 : 0.5
   const consistent =
-    conditioned.noise.denoised && rawNotes.length > 0
+    (conditioned.noise.denoised || options.forceVerify === true) && rawNotes.length > 0
       ? pruneNotesBelowNoise(
           rawNotes,
           conditioned.samples,
           input.sampleRate,
           measureNoise(conditioned.samples, input.sampleRate).floorDb,
-          // 吵的录音只认唱得明确的音：鬼音的力度在 0.3 上下，真旋律在 0.8 上下
-          { minAmplitude: 0.5 },
+          { minAmplitude: amplitudeFloor },
         )
       : rawNotes
 

@@ -580,6 +580,32 @@ button.recording {
   line-height: 1.6;
 }
 
+/* 深度清洗是一条「可以怎么办」的建议，不是错误，所以不用告警的红色 */
+.sing-warn[data-testid='studio-deep-clean'] {
+  color: var(--text-dim);
+}
+
+.sing-deep-clean-btn {
+  margin: 0 6px;
+  padding: 2px 10px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.sing-deep-clean-btn:hover {
+  border-color: var(--text);
+}
+
+.sing-deep-clean-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .sing-footer {
   display: flex;
   gap: 10px;

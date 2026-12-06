@@ -17,6 +17,7 @@ import { getBackend } from '@tensorflow/tfjs'
 import type { RawNote } from '@core/types'
 import {
   conditionForTranscription,
+  dropUnsingableNotes,
   measureNoise,
   pruneNotesBelowNoise,
   type NoiseProfile,
@@ -242,6 +243,10 @@ export async function transcribeAudioBuffer(
    * 真旋律的力度普遍掉到 0.35~0.45，还按 0.5 砍会把一半真音当成鬼音删掉
    * ——实测 21 个音被砍到 12 个。所以这一档只留 0.25 兜底，主要靠「那个频点上
    * 还有没有声音」来判断。
+   *
+   * 低音区（MIDI 52 及以下）单独一档 0.35：哼唱的低音本来就轻，真旋律力度
+   * 实测 0.34~0.49，用中音区的 0.5 会把整段低音删光（161 条真人录音对照
+   * pyin 核出来的，见 D-016）。分离轨那一档已经是 0.25，取更小的那个。
    */
   const amplitudeFloor = options.forceVerify === true ? 0.25 : 0.5
   const consistent =
@@ -251,17 +256,18 @@ export async function transcribeAudioBuffer(
           conditioned.samples,
           input.sampleRate,
           measureNoise(conditioned.samples, input.sampleRate).floorDb,
-          { minAmplitude: amplitudeFloor },
+          { minAmplitude: amplitudeFloor, lowMinAmplitude: Math.min(amplitudeFloor, 0.35) },
         )
       : rawNotes
 
-  const notes =
+  const notes = dropUnsingableNotes(
     mode === 'fuse'
       ? consistent
       : pruneWeakNotes(mergeAdjacentSamePitch(consistent), {
           minDurationSeconds: mode === 'pitch' ? 0.03 : 0.06,
           minAmplitude: mode === 'pitch' ? 0.12 : 0.08,
-        })
+        }),
+  )
 
   return {
     notes,

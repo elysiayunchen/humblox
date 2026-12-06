@@ -562,19 +562,34 @@ export function conditionForTranscription(
  * 一律不要。模型把鬼音报成 0.3 左右，真人唱的旋律是 0.8 上下——这条界线
  * 在实测里分得很开。代价是「房间里很吵、又唱得很轻」的那几句会被丢掉，
  * 但那几句本来也听不清；先保「不冒出没唱过的音」（P2），再谈召回。
+ *
+ * 低音区是这条线的例外：哼唱的低音本来就轻，真旋律的力度实测落在
+ * 0.34~0.49，用 0.5 会把整段低音一起删掉（2026-12-06 用 161 条真人录音
+ * 对照 pyin 核出来的，见 D-016）。所以给 MIDI 52（E3）及以下单独一档下限。
  */
 export function pruneNotesBelowNoise(
   notes: readonly RawNote[],
   samples: Float32Array,
   sampleRate: number,
   floorDb: number,
-  options: { marginDb?: number; minAmplitude?: number } = {},
+  options: {
+    marginDb?: number
+    minAmplitude?: number
+    /** 低音区（midi <= lowMidiMax）单独用的力度下限；不填就沿用 minAmplitude */
+    lowMinAmplitude?: number
+    lowMidiMax?: number
+  } = {},
 ): RawNote[] {
   const marginDb = options.marginDb ?? 6
   const limit = floorDb + marginDb
+  const lowMidiMax = options.lowMidiMax ?? 52
 
   return notes.filter((note) => {
-    if (options.minAmplitude !== undefined && note.amplitude < options.minAmplitude) return false
+    const minAmplitude =
+      note.midi <= lowMidiMax && options.lowMinAmplitude !== undefined
+        ? options.lowMinAmplitude
+        : options.minAmplitude
+    if (minAmplitude !== undefined && note.amplitude < minAmplitude) return false
 
     const f0 = 440 * 2 ** ((note.midi - 69) / 12)
     if (f0 <= 0 || f0 >= sampleRate / 2) return true
@@ -593,6 +608,21 @@ export function pruneNotesBelowNoise(
     }
     return best >= limit
   })
+}
+
+
+/**
+ * 哼唱输入的最低音，E1（41 Hz，MIDI 28）。
+ *
+ * 低于这个音高的只可能是录音起手那一下的低频冲击：2026-12-01 到 12-02 的
+ * 117 条空录里，Basic Pitch 每条都回了一个 MIDI 22（29 Hz）——人根本唱不到
+ * 29 Hz。这不是「低音识别不了」，是模型把起手爆音当成了最低音。
+ */
+export const MIN_VOCAL_MIDI = 28
+
+/** 丢掉人声范围以下的音符。任何输入路径都该先过这一道。 */
+export function dropUnsingableNotes(notes: readonly RawNote[]): RawNote[] {
+  return notes.filter((note) => note.midi >= MIN_VOCAL_MIDI)
 }
 
 

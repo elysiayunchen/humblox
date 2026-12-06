@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   conditionForTranscription,
+  dropUnsingableNotes,
   highPass,
   measureNoise,
   pruneNotesBelowNoise,
@@ -271,5 +272,48 @@ describe('pruneNotesBelowNoise', () => {
   it('超过奈奎斯特频率的音不去量，原样放行', () => {
     const kept = pruneNotesBelowNoise([note(130)], audio, SR, floor)
     expect(kept).toHaveLength(1)
+  })
+
+  it('低音区单独一档下限：0.4 的力度在低音区留下，中音区照旧删', () => {
+    // 同一个音高（A4，频点上确实有声音），只改「算不算低音区」这一个条件
+    const keptAsLow = pruneNotesBelowNoise([note(69, 0.4)], audio, SR, floor, {
+      minAmplitude: 0.5,
+      lowMinAmplitude: 0.35,
+      lowMidiMax: 69,
+    })
+    expect(keptAsLow).toHaveLength(1)
+
+    const keptAsMid = pruneNotesBelowNoise([note(69, 0.4)], audio, SR, floor, {
+      minAmplitude: 0.5,
+      lowMinAmplitude: 0.35,
+      lowMidiMax: 52,
+    })
+    expect(keptAsMid).toHaveLength(0)
+  })
+
+  it('低音区放宽后仍然要过频谱复核：频点上没声音的低音不留', () => {
+    const kept = pruneNotesBelowNoise([note(45, 0.4)], audio, SR, floor, {
+      minAmplitude: 0.5,
+      lowMinAmplitude: 0.35,
+    })
+    expect(kept).toHaveLength(0)
+  })
+})
+
+describe('dropUnsingableNotes', () => {
+  const note = (midi: number, amplitude = 0.4) => ({
+    startSeconds: 0.01,
+    durSeconds: 0.12,
+    midi,
+    amplitude,
+  })
+
+  it('空录起手爆音被当成 A#0 的那种音删掉', () => {
+    // 2026-12-01/02 的 117 条空录，每条都只回这一个音
+    expect(dropUnsingableNotes([note(22)])).toHaveLength(0)
+  })
+
+  it('人声最低音 E1 及以上都留着', () => {
+    expect(dropUnsingableNotes([note(28), note(40), note(60)])).toHaveLength(3)
   })
 })

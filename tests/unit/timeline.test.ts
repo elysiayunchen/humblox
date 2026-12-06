@@ -138,6 +138,31 @@ describe('整体排程', () => {
     expect(scheduled[0]?.noteCount).toBe(3)
     expect(scheduled[1]?.notes[0]?.startSeconds).toBe(2)
   })
+
+  it('同一轨里的不同块可以各用各的音色，互不影响', () => {
+    const other = source('s2', 2, [note(0, 0.5, 72), note(0.5, 0.5, 76), note(1, 0.5, 79)])
+    const tracks = [
+      track({
+        instrumentId: 'acoustic_grand_piano',
+        clips: [
+          { id: 'c1', sourceId: 's1', startSec: 0, durationSec: 2, instrumentId: 'koto' },
+          { id: 'c2', sourceId: 's2', startSec: 2, durationSec: 2, instrumentId: 'flute' },
+        ],
+      }),
+    ]
+    const scheduled = scheduleTimeline(
+      tracks,
+      new Map([
+        ['s1', oneBar],
+        ['s2', other],
+      ]),
+    )
+    expect(scheduled).toHaveLength(2)
+    expect(scheduled.map((item) => item.instrumentId)).toEqual(['koto', 'flute'])
+    expect(scheduled[0]?.noteCount).toBe(3)
+    expect(scheduled[1]?.noteCount).toBe(3)
+    expect(scheduled[1]?.notes[0]?.startSeconds).toBe(2)
+  })
 })
 
 describe('拖动与吸附', () => {

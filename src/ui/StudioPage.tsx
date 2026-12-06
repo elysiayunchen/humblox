@@ -13,7 +13,9 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  MIN_CLIP_SEC,
   clampStartSec,
+  clipInstrumentId,
   scheduleTimeline,
   snapSec,
   timelineDurationSec,
@@ -21,7 +23,6 @@ import {
   type TrackClip,
 } from '@core/timeline'
 import { createAudioMonitor, type AudioMonitor } from '@audio/audioMonitor'
-import { createPitchTrack, type PitchTrack } from '@audio/pitchTrack'
 import {
   describeMicError,
   isEmbeddedWebView,
@@ -33,11 +34,17 @@ import {
   INSTRUMENTS,
   findInstrument,
   isInstrumentLoaded,
+  playInstrument,
+  type InstrumentPlayback,
 } from '@audio/instruments'
 import { playTimeline, type TimelinePlayback } from '@audio/timelinePlayback'
 import { encodeMidi } from '@core/midi'
 import { DEFAULT_SENSITIVITY } from '@core/sensitivity'
+import { NOISY_SNR_DB } from '@core/denoise'
+import { SEPARATION_SAMPLE_RATE, isSeparationSupported } from '@core/separate'
+import { resampleToModelInput, separateVocals, splitStereo } from '@audio/separateClient'
 import { renderTimeline, renderToWav } from '@audio/render'
+import { extractWaveform, type WaveformData } from '@core/waveform'
 import type { RawNote } from '@core/types'
 import { transcribeAudioBuffer, warmup } from '@transcribe/basicPitch'
 import { downloadBlob, todayStamp } from './download'
@@ -49,14 +56,24 @@ import {
   loadProject,
   saveProject,
   sourceMap,
+  updateSource,
   type ProjectFileV2,
   type ProjectSource,
 } from '@storage/projectStore'
-import { PitchTimeline } from './PitchTimeline'
 import { SpectrumMeter } from './SpectrumMeter'
+import { WaveformNotes } from './WaveformNotes'
 import { TRACK_HEAD_WIDTH, TRACK_HEIGHT, TimelineRuler, TrackLane } from './TrackLane'
 
 type Stage = 'idle' | 'recording' | 'working'
+
+/** 刚录完的一段。留在控制台下面，让人马上看见波形和音符。 */
+interface LastTake {
+  sourceId: string
+  waveform: WaveformData
+  notes: RawNote[]
+  durationSec: number
+  instrumentId: string
+}
 
 /** 录音转 base64，给开发期落盘用 */
 async function blobToBase64(blob: Blob): Promise<string> {
@@ -80,14 +97,25 @@ export function StudioPage(): React.JSX.Element {
   const [message, setMessage] = useState('')
   const [recordSec, setRecordSec] = useState(0)
   const [peakLevel, setPeakLevel] = useState(0)
-  const [pitchTrack, setPitchTrack] = useState<PitchTrack | null>(null)
   const [playing, setPlaying] = useState(false)
-  const [selectedTrackId, setSelectedTrackId] = useState<string | null>(null)
+  const [lastTake, setLastTake] = useState<LastTake | null>(null)
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null)
   const [instrumentId, setInstrumentId] = useState(DEFAULT_INSTRUMENT_ID)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [sensitivity, setSensitivity] = useState(DEFAULT_SENSITIVITY)
   const [silentWarning, setSilentWarning] = useState(false)
+  /** 刚才这段录音的环境底噪太高。和「没收到声音」不同，这个还有救：靠近一点再哼 */
+  const [noiseWarning, setNoiseWarning] = useState(false)
+  /**
+   * 深度清洗的进度。null 表示没在跑。
+   * 这个操作慢（10 秒的哼唱约 6 秒，第一次还要下 158MB 模型），必须让人看得见
+   * 它到底在干什么，否则会被当成卡死。
+   */
+  const [cleanJob, setCleanJob] = useState<{
+    phase: 'download' | 'run'
+    ratio: number
+    detail: string
+  } | null>(null)
   const [engineReady, setEngineReady] = useState(false)
   /** 录音中的实时监控器，频谱靠它画。放 state 是因为 canvas 每帧读它 */
   const [monitor, setMonitor] = useState<AudioMonitor | null>(null)
@@ -104,7 +132,6 @@ export function StudioPage(): React.JSX.Element {
   const activeStreamRef = useRef<MediaStream | null>(null)
   const chunksRef = useRef<Blob[]>([])
   const monitorRef = useRef<AudioMonitor | null>(null)
-  const pitchTrackRef = useRef<PitchTrack | null>(null)
   const tickerRef = useRef<number | null>(null)
   const autoStopRef = useRef<number | null>(null)
   const startedAtRef = useRef(0)
@@ -112,12 +139,16 @@ export function StudioPage(): React.JSX.Element {
    *  刚好落在过零点就会被判成「没收到声音」，误报就是这么来的。 */
   const peakHoldRef = useRef(0)
   const playbackRef = useRef<TimelinePlayback | null>(null)
+  /** 单独试听某一块/刚录的这段时，不走时间轴播放头 */
+  const previewRef = useRef<InstrumentPlayback | null>(null)
   const rafRef = useRef<number | null>(null)
   const playheadRef = useRef<HTMLDivElement | null>(null)
   const pxPerSecRef = useRef(PX_PER_SEC)
   const instrumentIdRef = useRef(DEFAULT_INSTRUMENT_ID)
   const sensitivityRef = useRef(DEFAULT_SENSITIVITY)
   const projectRef = useRef<ProjectFileV2 | null>(null)
+  /** 深度清洗的取消入口。Worker 在跑的时候只有 terminate 能真正停下它 */
+  const cleanCancelRef = useRef<(() => void) | null>(null)
   /** 录音是在回调里触发的，读 state 会拿到旧值 */
   const deviceIdRef = useRef('')
 
@@ -149,7 +180,6 @@ export function StudioPage(): React.JSX.Element {
       setProject(file)
       const lastTrack = file?.tracks[file.tracks.length - 1]
       if (lastTrack !== undefined) {
-        setSelectedTrackId(lastTrack.id)
         setInstrumentId(lastTrack.instrumentId)
         instrumentIdRef.current = lastTrack.instrumentId
       }
@@ -164,6 +194,7 @@ export function StudioPage(): React.JSX.Element {
       stopTicker()
       stopMonitor()
       playbackRef.current?.stop()
+      previewRef.current?.stop()
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current)
     }
   }, [])
@@ -222,7 +253,28 @@ export function StudioPage(): React.JSX.Element {
     rafRef.current = requestAnimationFrame(tick)
   }, [])
 
+  const stopPreview = useCallback(() => {
+    previewRef.current?.stop()
+    previewRef.current = null
+  }, [])
+
+  /**
+   * 单独试听一段音符。换音色、试听一块、录完回放都走这里。
+   * 不启动播放头，也不把整首歌一起放——用户要听的是「这一块换了音色之后什么样」。
+   */
+  const previewNotes = useCallback(
+    (notes: readonly RawNote[], instrumentId: string, volume = 0.55): InstrumentPlayback | null => {
+      stopPreview()
+      if (notes.length === 0) return null
+      const playback = playInstrument(notes, { instrumentId, volume })
+      previewRef.current = playback
+      return playback
+    },
+    [stopPreview],
+  )
+
   const stopPlayback = useCallback(() => {
+    stopPreview()
     playbackRef.current?.stop()
     playbackRef.current = null
     if (rafRef.current !== null) {
@@ -236,7 +288,7 @@ export function StudioPage(): React.JSX.Element {
       node.classList.remove('playing')
     }
     setPlaying(false)
-  }, [])
+  }, [stopPreview])
 
   const playAll = useCallback(() => {
     const file = projectRef.current
@@ -283,10 +335,25 @@ export function StudioPage(): React.JSX.Element {
       const result = await transcribeAudioBuffer(decoded, undefined, {
         sensitivity: sensitivityRef.current,
       })
+      const waveform = extractWaveform(decoded)
+      // 底噪高过这条线就不是「哼得含糊」，而是环境在响——两种建议不一样
+      const tooNoisy = result.noise.snrDb < NOISY_SNR_DB
+      setNoiseWarning(tooNoisy)
 
       if (result.notes.length === 0) {
+        setLastTake({
+          sourceId: '',
+          waveform,
+          notes: [],
+          durationSec: decoded.duration,
+          instrumentId: instrumentIdRef.current,
+        })
         setStage('idle')
-        setMessage('没听出旋律。把灵敏度往右拉一点，或者再哼一次。')
+        setMessage(
+          tooNoisy
+            ? '没听出旋律。刚才能听到的底噪快盖过你的哼唱了，靠近麦克风一点，或者换个安静的地方。'
+            : '没听出旋律。把灵敏度往右拉一点，或者再哼一次。',
+        )
         return
       }
 
@@ -333,6 +400,8 @@ export function StudioPage(): React.JSX.Element {
                 rawCount: result.rawCount,
                 inferenceMs: result.inferenceMs,
                 backend: result.engine.backend,
+                // 底噪画像：出现「一堆假音」时，先看这一段有没有录到环境噪声
+                noise: result.noise,
                 audioBase64,
                 notes: result.notes,
               }),
@@ -343,27 +412,149 @@ export function StudioPage(): React.JSX.Element {
         })()
       }
       const added = next.tracks[next.tracks.length - 1]
-      if (added !== undefined) setSelectedTrackId(added.id)
-      setStage('idle')
-      setMessage(`${result.notes.length} 个音，已摆到「${added?.name ?? '新轨道'}」上`)
-
-      // 录完立刻播整首——这是「哼、听、拼」里「听」的那一步
-      const playback = playTimeline(next.tracks, sourceMap(next.sources))
-      playbackRef.current?.stop()
-      playbackRef.current = playback
-      setPlaying(true)
-      startPlayheadLoop()
-      void playback.ready.catch(() => {
-        setPlaying(false)
+      const addedClip = added?.clips[added.clips.length - 1]
+      if (addedClip !== undefined) setSelectedClipId(addedClip.id)
+      // 新块多半接在时间轴末尾，把它滚进视野，不然录完像什么都没发生
+      if (addedClip !== undefined) {
+        // 新块多半接在时间轴末尾，下一帧把它滚进视野，不然录完像什么都没发生
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            document
+              .querySelector(`[data-clip-id="${addedClip.id}"]`)
+              ?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' })
+          })
+        })
+      }
+      setLastTake({
+        sourceId: source.id,
+        waveform,
+        notes: result.notes,
+        durationSec: decoded.duration,
+        instrumentId: instrumentIdRef.current,
       })
+      setStage('idle')
+      const instrumentId = instrumentIdRef.current
+      const instrumentName = findInstrument(instrumentId)?.name ?? '音色'
+      const blockMessage = `${result.notes.length} 个音，已经成块了。拖到别的位置，或者再哼一段。`
+      setMessage(isInstrumentLoaded(instrumentId) ? blockMessage : `正在准备${instrumentName}……`)
+
+      // 只回放刚录的这块，不把整首歌一起放——不然听到的是别的块的旧音色，
+      // 会以为「刚换的音色没生效」
+      stopPlayback()
+      const playback = previewNotes(result.notes, instrumentId)
+      void playback?.ready
+        .then(() => setMessage(blockMessage))
+        .catch((error: unknown) => {
+          setMessage(`音色加载失败：${error instanceof Error ? error.message : String(error)}`)
+        })
     } catch (error) {
       setStage('idle')
       setMessage(error instanceof Error ? error.message : String(error))
     }
-  }, [startPlayheadLoop])
+  }, [previewNotes, stopPlayback])
+
+  /**
+   * 深度清洗：把这段录音的人声轨分离出来，重新转一次谱。
+   *
+   * 为什么值得为它单独开一条又慢又要下载模型的路径：12dB 信噪比的真实录音，
+   * 现有管道只认得出 59% 的音，分离之后能到 91%（2026-12-05 实测，见 D-015）。
+   * 瓶颈是漏检不是假音，所以这一步是「补回来」而不是「删干净」。
+   *
+   * 原始 audio 不覆盖，只换 notes——清洗结果只是这段录音的另一种解释。
+   */
+  const deepCleanLastTake = useCallback(async () => {
+    const take = lastTake
+    const file = projectRef.current
+    const source = take === null ? undefined : file?.sources.find((item) => item.id === take.sourceId)
+    if (take === null || source === undefined) {
+      setMessage('先哼一段，再清洗。')
+      return
+    }
+    if (!isSeparationSupported()) {
+      setMessage('这台浏览器没有 WebGPU，跑不动人声分离。换新版 Chrome 或 Edge 再试。')
+      return
+    }
+
+    setCleanJob({ phase: 'download', ratio: 0, detail: '' })
+    setMessage('正在准备人声模型……')
+    const before = source.notes.length
+    try {
+      // 模型固定吃 44.1k 双声道，所以在 44.1k 的上下文里解码，省掉一次我们自己写的重采样
+      const decodeCtx = new AudioContext({ sampleRate: SEPARATION_SAMPLE_RATE })
+      let decoded: AudioBuffer
+      try {
+        decoded = await decodeCtx.decodeAudioData(await source.audio.arrayBuffer())
+      } finally {
+        void decodeCtx.close()
+      }
+
+      const { left, right } = splitStereo(decoded)
+      const handle = separateVocals(left, right, (progress) => {
+        setCleanJob({ phase: progress.phase, ratio: progress.ratio, detail: progress.detail })
+        setMessage(
+          progress.phase === 'download'
+            ? `第一次用要下载人声模型，${progress.detail}`
+            : `正在把人声从噪声里捞出来，${progress.detail}`,
+        )
+      })
+      cleanCancelRef.current = handle.cancel
+
+      const vocals = await handle.promise
+      cleanCancelRef.current = null
+
+      setCleanJob({ phase: 'run', ratio: 1, detail: '' })
+      setMessage('清洗完了，正在重新听懂……')
+      const mono = await resampleToModelInput(
+        vocals.getChannelData(0),
+        vocals.getChannelData(1),
+        vocals.sampleRate,
+        22050,
+      )
+
+      /*
+       * forceVerify 不能省。分离之后这段音频看起来干净（SNR 能到 40dB 以上），
+       * 按默认规则会旁路复核，可残留的机器音照样能骗出假音——实测合成夹具上
+       * 就多出两个 A3。清洗过的一律复核。
+       */
+      const result = await transcribeAudioBuffer(mono, undefined, {
+        sensitivity: source.sensitivity ?? sensitivityRef.current,
+        forceVerify: true,
+      })
+
+      const next = await updateSource(source.id, {
+        notes: result.notes,
+        cleaned: true,
+        transcribe: {
+          rawCount: result.rawCount,
+          inferenceMs: result.inferenceMs,
+          backend: `${result.engine.backend}+htdemucs`,
+        },
+      })
+      setProject(next)
+      setLastTake((previous) =>
+        previous === null || previous.sourceId !== source.id
+          ? previous
+          : { ...previous, notes: result.notes },
+      )
+      setNoiseWarning(result.noise.snrDb < NOISY_SNR_DB)
+      setMessage(
+        `深度清洗后认到 ${result.notes.length} 个音（原来是 ${before} 个）。原始录音没动，随时可以删掉这一段重录。`,
+      )
+    } catch (error) {
+      setMessage(
+        error instanceof Error && error.message === '已取消'
+          ? '已取消深度清洗。'
+          : `深度清洗没成功：${error instanceof Error ? error.message : String(error)}`,
+      )
+    } finally {
+      setCleanJob(null)
+      cleanCancelRef.current = null
+    }
+  }, [lastTake])
 
   const startRecording = useCallback(async () => {
     setSilentWarning(false)
+    setNoiseWarning(false)
     setMessage('')
     stopPlayback()
     try {
@@ -380,10 +571,6 @@ export function StudioPage(): React.JSX.Element {
       setMonitor(audioMonitor)
       setPeakLevel(0)
 
-      const track = createPitchTrack()
-      pitchTrackRef.current = track
-      setPitchTrack(track)
-
       peakHoldRef.current = 0
       tickerRef.current = window.setInterval(() => {
         const sec = (performance.now() - startedAtRef.current) / 1000
@@ -391,8 +578,6 @@ export function StudioPage(): React.JSX.Element {
         const peak = audioMonitor.peak()
         if (peak > peakHoldRef.current) peakHoldRef.current = peak
         setPeakLevel(peakHoldRef.current)
-        const pitch = audioMonitor.pitch()
-        track.push(sec, pitch === null ? null : pitch.hz)
       }, 100)
 
       autoStopRef.current = window.setTimeout(() => recorder.stop(), AUTO_STOP_SEC * 1000)
@@ -501,7 +686,7 @@ export function StudioPage(): React.JSX.Element {
   /** 拉长片段。超过原录音长度就自动循环——这是「一段旋律重复四遍」的做法。 */
   const handleResizeClip = useCallback(
     (trackId: string, clipId: string, durationSec: number) => {
-      const finalDuration = Math.max(snapSec(durationSec), 0.5)
+      const finalDuration = Math.max(snapSec(durationSec), MIN_CLIP_SEC)
       applyEdit((current) => ({
         ...current,
         tracks: current.tracks.map((track) =>
@@ -539,8 +724,54 @@ export function StudioPage(): React.JSX.Element {
     [applyEdit],
   )
 
+  /** 只听选中的这一块，用它自己的音色。 */
+  const handlePreviewClip = useCallback(
+    (clipId: string) => {
+      const file = projectRef.current
+      if (file === null) return
+      const found = findClip(file.tracks, clipId)
+      if (found === null) return
+      const source = sourceMap(file.sources).get(found.clip.sourceId)
+      if (source === undefined || source.notes.length === 0) {
+        setMessage('这块里还没有能听的音。')
+        return
+      }
+      stopPlayback()
+      const instrumentId = clipInstrumentId(found.track, found.clip)
+      const name = findInstrument(instrumentId)?.name ?? '这块'
+      const playback = previewNotes(source.notes, instrumentId, 0.55 * found.track.gain)
+      setMessage(isInstrumentLoaded(instrumentId) ? `${name}，只听这块` : `正在准备${name}……`)
+      void playback?.ready
+        .then(() => setMessage(`${name}，只听这块`))
+        .catch((error: unknown) => {
+          setMessage(`音色加载失败：${error instanceof Error ? error.message : String(error)}`)
+        })
+    },
+    [previewNotes, stopPlayback],
+  )
+
+  /** 刚录的这段还没听够时，单独再放一遍。音色跟着它在时间轴上的那块走。 */
+  const handlePreviewTake = useCallback(() => {
+    if (lastTake === null) return
+    const file = projectRef.current
+    let instrumentId = lastTake.instrumentId
+    if (file !== null) {
+      const found = findClipBySource(file.tracks, lastTake.sourceId)
+      if (found !== null) instrumentId = clipInstrumentId(found.track, found.clip)
+    }
+    stopPlayback()
+    const playback = previewNotes(lastTake.notes, instrumentId)
+    setMessage(isInstrumentLoaded(instrumentId) ? '再听一遍刚录的' : '正在准备音色……')
+    void playback?.ready
+      .then(() => setMessage('再听一遍刚录的'))
+      .catch((error: unknown) => {
+        setMessage(`音色加载失败：${error instanceof Error ? error.message : String(error)}`)
+      })
+  }, [lastTake, previewNotes, stopPlayback])
+
   const handleRemoveClip = useCallback(
     (trackId: string, clipId: string) => {
+      stopPreview()
       setSelectedClipId(null)
       applyEdit((current) => ({
         ...current,
@@ -553,7 +784,7 @@ export function StudioPage(): React.JSX.Element {
           .filter((track) => track.clips.length > 0),
       }))
     },
-    [applyEdit],
+    [applyEdit, stopPreview],
   )
 
   const handleToggleMute = useCallback(
@@ -571,7 +802,6 @@ export function StudioPage(): React.JSX.Element {
   const handleRemoveTrack = useCallback(
     (track: Track) => {
       if (!window.confirm(`删掉「${track.name}」？这条轨上的积木会一起消失。`)) return
-      setSelectedTrackId(null)
       setSelectedClipId(null)
       applyEdit((current) => ({
         ...current,
@@ -581,41 +811,62 @@ export function StudioPage(): React.JSX.Element {
     [applyEdit],
   )
 
+  /**
+   * 换音色。
+   *
+   * 选中一块时只改这一块，并且只试听这一块——以前改的是整条轨、重播整首歌，
+   * 用户听到开头另一条轨的旧音色，就会以为「换了没生效」。
+   * 没选中块时只记成「下次录音用」，不回头改已有的块。
+   */
   const handleInstrumentChange = useCallback(
     (id: string) => {
+      setPaletteOpen(false)
+      const name = findInstrument(id)?.name ?? '新音色'
+      const current = projectRef.current
+      const found =
+        current !== null && selectedClipId !== null
+          ? findClip(current.tracks, selectedClipId)
+          : null
+
+      if (current !== null && found !== null) {
+        setInstrumentId(id)
+        instrumentIdRef.current = id
+        const next: ProjectFileV2 = {
+          ...current,
+          tracks: current.tracks.map((track) =>
+            track.id === found.track.id
+              ? {
+                  ...track,
+                  clips: track.clips.map((clip) =>
+                    clip.id === found.clip.id ? { ...clip, instrumentId: id } : clip,
+                  ),
+                }
+              : track,
+          ),
+        }
+        applyEdit(() => next)
+        stopPlayback()
+
+        const source = sourceMap(current.sources).get(found.clip.sourceId)
+        if (source !== undefined && source.notes.length > 0) {
+          const playback = previewNotes(source.notes, id, 0.55 * found.track.gain)
+          setMessage(isInstrumentLoaded(id) ? `${name}，听听这块` : `正在准备${name}……`)
+          void playback?.ready
+            .then(() => setMessage(`${name}，听听这块`))
+            .catch((error: unknown) => {
+              setMessage(`音色加载失败：${error instanceof Error ? error.message : String(error)}`)
+            })
+        } else {
+          setMessage(`这块换成${name}`)
+        }
+        return
+      }
+
       setInstrumentId(id)
       instrumentIdRef.current = id
-      const name = findInstrument(id)?.name ?? '新音色'
-      const trackId = selectedTrackId
-      if (trackId === null) {
-        setMessage(`下次哼就用${name}`)
-        return
-      }
-
-      // 换音色会立刻重播整首，所以这里要用「改完」的完整文件，而不是等渲染
-      const current = projectRef.current
-      if (current === null) return
-      const next: ProjectFileV2 = {
-        ...current,
-        tracks: current.tracks.map((track) =>
-          track.id === trackId ? { ...track, instrumentId: id } : track,
-        ),
-      }
-      applyEdit(() => next)
-
-      stopPlayback()
-      const playback = playTimeline(next.tracks, sourceMap(next.sources))
-      if (playback.durationSec <= 0) {
-        setMessage(name)
-        return
-      }
-      playbackRef.current = playback
-      setPlaying(true)
-      startPlayheadLoop()
-      setMessage(isInstrumentLoaded(id) ? `${name}，听听看` : `正在准备${name}……`)
-      void playback.ready.then(() => setMessage(`${name}，听听看`))
+      setMessage(`下次录音用${name}`)
     },
-    [applyEdit, selectedTrackId, startPlayheadLoop, stopPlayback],
+    [applyEdit, previewNotes, selectedClipId, stopPlayback],
   )
 
   const handleClear = useCallback(() => {
@@ -623,8 +874,8 @@ export function StudioPage(): React.JSX.Element {
     stopPlayback()
     void clearProject().then(() => {
       setProject(emptyProject())
-      setSelectedTrackId(null)
       setSelectedClipId(null)
+      setLastTake(null)
       setMessage('清空了，从头再来。')
     })
   }, [stopPlayback])
@@ -709,7 +960,21 @@ export function StudioPage(): React.JSX.Element {
   const contentWidth = Math.max(durationSec, 20) * PX_PER_SEC
   const inShell = isEmbeddedWebView()
   const clipCount = countClips(project)
-  const selectedTrack = tracks.find((track) => track.id === selectedTrackId)
+  const selectedClipInfo =
+    selectedClipId === null
+      ? null
+      : (() => {
+          for (const track of tracks) {
+            const clip = track.clips.find((item) => item.id === selectedClipId)
+            if (clip !== undefined) return { track, clip }
+          }
+          return null
+        })()
+  /** 音色面板显示谁：选中块就看块，没选块就看下次录音 */
+  const paletteInstrumentId =
+    selectedClipInfo === null
+      ? instrumentId
+      : clipInstrumentId(selectedClipInfo.track, selectedClipInfo.clip)
 
   return (
     <div className="studio" data-testid="studio">
@@ -796,18 +1061,8 @@ export function StudioPage(): React.JSX.Element {
                   index={index}
                   selectedClipId={selectedClipId}
                   onSelectClip={setSelectedClipId}
-                  onSelectTrack={(id) => {
-                    setSelectedTrackId(id)
-                    const found = tracks.find((item) => item.id === id)
-                    if (found !== undefined) {
-                      setInstrumentId(found.instrumentId)
-                      instrumentIdRef.current = found.instrumentId
-                    }
-                  }}
                   onMoveClip={(clipId, startSec) => handleMoveClip(track.id, clipId, startSec)}
                   onResizeClip={(clipId, durationSec) => handleResizeClip(track.id, clipId, durationSec)}
-                  onDuplicateClip={(clipId) => handleDuplicateClip(track.id, clipId)}
-                  onRemoveClip={(clipId) => handleRemoveClip(track.id, clipId)}
                   onToggleMute={(muted) => handleToggleMute(track.id, muted)}
                   onRemoveTrack={() => handleRemoveTrack(track)}
                 />
@@ -834,37 +1089,6 @@ export function StudioPage(): React.JSX.Element {
             </div>
           </div>
         )}
-
-        {stage === 'recording' && (
-          <div className="studio-live" data-testid="studio-live">
-            <div className="studio-live-head">
-              <span className="mono">{recordSec.toFixed(1)}s</span>
-              <span>
-                {micMuted
-                  ? '已静音，这段不会录进去'
-                  : peakLevel > 0.002
-                    ? '正在听'
-                    : '太安静了，靠近麦克风'}
-              </span>
-              <button
-                className={`studio-mute${micMuted ? ' muted' : ''}`}
-                onClick={toggleMicMute}
-                data-testid="studio-mute"
-              >
-                {micMuted ? '恢复录音' : '静音'}
-              </button>
-            </div>
-            <SpectrumMeter monitor={monitor} active={stage === 'recording'} />
-            {pitchTrack !== null && <PitchTimeline track={pitchTrack} active />}
-          </div>
-        )}
-
-        {stage === 'working' && (
-          <div className="studio-working" data-testid="studio-working">
-            <span className="sing-spinner" />
-            <span>{message}</span>
-          </div>
-        )}
       </main>
 
       <footer className="studio-dock">
@@ -876,11 +1100,13 @@ export function StudioPage(): React.JSX.Element {
               data-testid="instrument-toggle"
               aria-expanded={paletteOpen}
             >
-              音色 · {findInstrument(instrumentId)?.name ?? '钢琴'}
+              音色 · {findInstrument(paletteInstrumentId)?.name ?? '钢琴'}
               <span className="chip-caret">{paletteOpen ? '▾' : '▸'}</span>
             </button>
             <span className="studio-hint-inline">
-              {selectedTrack !== undefined ? `改「${selectedTrack.name}」` : '下次录音用'}
+              {selectedClipInfo !== null
+                ? `改「${selectedClipInfo.track.name}」的这块`
+                : '下次录音用'}
             </span>
           </div>
 
@@ -910,15 +1136,107 @@ export function StudioPage(): React.JSX.Element {
           </div>
         </div>
 
+        {/* 选中一块后，操作放在控制台里，不压在积木上——短块的中间要留给拖动 */}
+        {selectedClipInfo !== null && (
+          <div className="studio-clip-actions" data-testid="studio-clip-actions">
+            <span className="studio-clip-actions-label">
+              「{selectedClipInfo.track.name}」的这块
+            </span>
+            <button
+              onClick={() => handlePreviewClip(selectedClipInfo.clip.id)}
+              data-testid="clip-preview"
+            >
+              试听
+            </button>
+            <button
+              onClick={() =>
+                handleDuplicateClip(selectedClipInfo.track.id, selectedClipInfo.clip.id)
+              }
+              data-testid="clip-duplicate"
+            >
+              复制
+            </button>
+            <button
+              className="danger"
+              onClick={() => handleRemoveClip(selectedClipInfo.track.id, selectedClipInfo.clip.id)}
+              data-testid="clip-remove"
+            >
+              删除
+            </button>
+          </div>
+        )}
+
+        {/* 录音就发生在控制台里：频谱直接跟在按钮下面，录完的波形也留在这里 */}
+        {stage === 'recording' && (
+          <div className="studio-live" data-testid="studio-live">
+            <div className="studio-live-head">
+              <span className="mono">{recordSec.toFixed(1)}s</span>
+              <span>
+                {micMuted
+                  ? '已静音，这段不会录进去'
+                  : peakLevel > 0.002
+                    ? '正在录，哼完再点一次'
+                    : '太安静了，靠近麦克风'}
+              </span>
+              <button
+                className={`studio-mute${micMuted ? ' muted' : ''}`}
+                onClick={toggleMicMute}
+                data-testid="studio-mute"
+              >
+                {micMuted ? '恢复录音' : '静音'}
+              </button>
+            </div>
+            <SpectrumMeter monitor={monitor} active={stage === 'recording'} />
+          </div>
+        )}
+
+        {stage === 'working' && (
+          <div className="studio-working" data-testid="studio-working">
+            <span className="sing-spinner" />
+            <span>{message}</span>
+          </div>
+        )}
+
+        {stage === 'idle' && lastTake !== null && (
+          <div className="studio-take" data-testid="studio-take">
+            <div className="studio-live-head">
+              <span>
+                刚刚录的 · {lastTake.durationSec.toFixed(1)} 秒 · {lastTake.notes.length} 个音
+              </span>
+              <span className="studio-take-actions">
+                <button
+                  className="studio-text-button"
+                  onClick={handlePreviewTake}
+                  disabled={lastTake.notes.length === 0}
+                  data-testid="take-preview"
+                >
+                  单独听
+                </button>
+                <button
+                  className="studio-text-button"
+                  onClick={() => {
+                    stopPreview()
+                    setLastTake(null)
+                  }}
+                  data-testid="take-dismiss"
+                >
+                  收起
+                </button>
+              </span>
+            </div>
+            <WaveformNotes waveform={lastTake.waveform} notes={lastTake.notes} />
+          </div>
+        )}
+
         {paletteOpen && (
           <div className="instrument-row studio-palette" data-testid="instrument-palette">
             {INSTRUMENTS.map((item) => (
               <button
                 key={item.id}
-                className={`instrument-card${item.id === instrumentId ? ' active' : ''}`}
+                className={`instrument-card${item.id === paletteInstrumentId ? ' active' : ''}`}
                 onClick={() => handleInstrumentChange(item.id)}
                 data-testid={`instrument-${item.id}`}
-                aria-pressed={item.id === instrumentId}
+                aria-pressed={item.id === paletteInstrumentId}
               >
                 <span className="instrument-name">{item.name}</span>
                 <span className="instrument-mood">{item.mood}</span>
@@ -980,6 +1298,51 @@ export function StudioPage(): React.JSX.Element {
         {silentWarning && (
           <p className="sing-warn">刚才麦克风几乎没收到声音，检查一下输入设备。</p>
         )}
+        {noiseWarning && (
+          <p className="sing-warn" data-testid="studio-noise-warning">
+            刚才环境有点吵，底噪快盖过你的哼唱了。已经自动滤掉一部分，想更准就靠近麦克风一点，
+            或者换个安静的地方再哼一次。
+          </p>
+        )}
+        {/*
+          深度清洗只在刚录完这一段之后出现：它是针对「这一段太吵」的补救，
+          不是常驻功能。要下载 158MB、跑几十秒，藏进菜单里比摆在脸上更糟。
+        */}
+        {lastTake !== null && lastTake.sourceId !== '' && (
+          <p className="sing-warn" data-testid="studio-deep-clean">
+            {cleanJob !== null ? (
+              <>
+                {cleanJob.phase === 'download' ? '正在下载人声模型' : '正在分离人声'}{' '}
+                {Math.round(cleanJob.ratio * 100)}%
+                {cleanJob.detail === '' ? '' : `（${cleanJob.detail}）`}
+                <button
+                  type="button"
+                  className="sing-deep-clean-btn"
+                  onClick={() => cleanCancelRef.current?.()}
+                >
+                  取消
+                </button>
+              </>
+            ) : isSeparationSupported() ? (
+              <>
+                <button
+                  type="button"
+                  className="sing-deep-clean-btn"
+                  data-testid="studio-deep-clean-run"
+                  onClick={() => void deepCleanLastTake()}
+                >
+                  深度清洗这一段
+                </button>{' '}
+                会把哼唱从噪声里单独捞出来重新听一遍。慢，第一次还要下载 158MB 的人声模型；
+                吵得厉害时能多认出一半的音。
+              </>
+            ) : (
+              <span data-testid="studio-deep-clean-unsupported">
+                这台浏览器没有 WebGPU，深度清洗跑不起来。换新版 Chrome 或 Edge 可以。
+              </span>
+            )}
+          </p>
+        )}
         {inShell && (
           <p className="sing-warn">
             这个页面跑在应用内预览面板里，麦克风可能不弹权限框。把地址复制到系统浏览器打开。
@@ -988,6 +1351,30 @@ export function StudioPage(): React.JSX.Element {
       </footer>
     </div>
   )
+}
+
+/** 在工程里按录音 id 找它被摆在哪一块上。 */
+function findClipBySource(
+  tracks: readonly Track[],
+  sourceId: string,
+): { track: Track; clip: TrackClip } | null {
+  for (const track of tracks) {
+    const clip = track.clips.find((item) => item.sourceId === sourceId)
+    if (clip !== undefined) return { track, clip }
+  }
+  return null
+}
+
+/** 在工程里按 id 找一块积木，连同它所在的轨道。 */
+function findClip(
+  tracks: readonly Track[],
+  clipId: string,
+): { track: Track; clip: TrackClip } | null {
+  for (const track of tracks) {
+    const clip = track.clips.find((item) => item.id === clipId)
+    if (clip !== undefined) return { track, clip }
+  }
+  return null
 }
 
 /** 时长显示成 0:12.4，比纯秒数好读。 */

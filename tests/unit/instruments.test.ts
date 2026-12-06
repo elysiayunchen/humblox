@@ -27,6 +27,13 @@ MIDI.Soundfont.acoustic_grand_piano = {
     expect(parsed.map((item) => item.midi)).toEqual([60, 69])
   })
 
+  it('降号也要认：FluidR3_GM 的黑键写作 Bb、Db 而不是 A#、C#', () => {
+    const text =
+      '{"Bb0": "data:audio/ogg;base64,AA", "Db4": "data:audio/ogg;base64,BB", "Eb5": "data:audio/ogg;base64,CC"}'
+    const parsed = parseSoundfontText(text)
+    expect(parsed.map((item) => item.midi)).toEqual([22, 61, 75])
+  })
+
   it('按音高升序返回，播放时找最近采样才不用每次排序', () => {
     const text = '{"C4":"data:audio/ogg;base64,AA","A0":"data:audio/ogg;base64,BB"}'
     expect(parseSoundfontText(text).map((item) => item.midi)).toEqual([21, 60])

@@ -6,7 +6,14 @@
  * 会让拖动卡成幻灯片。
  */
 import { useCallback, useRef, useState } from 'react'
-import { clampStartSec, snapSec, type Track, type TrackClip } from '@core/timeline'
+import {
+  MIN_CLIP_SEC,
+  clampStartSec,
+  clipInstrumentId,
+  snapSec,
+  type Track,
+  type TrackClip,
+} from '@core/timeline'
 import { findInstrument } from '@audio/instruments'
 import type { ProjectSource } from '@storage/projectStore'
 
@@ -29,11 +36,8 @@ export interface TrackLaneProps {
   index: number
   selectedClipId: string | null
   onSelectClip: (clipId: string | null) => void
-  onSelectTrack: (trackId: string) => void
   onMoveClip: (clipId: string, startSec: number) => void
   onResizeClip: (clipId: string, durationSec: number) => void
-  onDuplicateClip: (clipId: string) => void
-  onRemoveClip: (clipId: string) => void
   onToggleMute: (muted: boolean) => void
   onRemoveTrack: () => void
 }
@@ -47,23 +51,27 @@ export function TrackLane(props: TrackLaneProps): React.JSX.Element {
     index,
     selectedClipId,
     onSelectClip,
-    onSelectTrack,
     onMoveClip,
     onResizeClip,
-    onDuplicateClip,
-    onRemoveClip,
     onToggleMute,
     onRemoveTrack,
   } = props
 
-  const instrument = track.instrumentId
+  // 同一轨里可能一块古筝、一块长笛；轨头写「多种音色」，点开单块才显示具体是哪个
+  const clipInstruments = new Set(track.clips.map((clip) => clipInstrumentId(track, clip)))
+  const instrumentText =
+    clipInstruments.size > 1
+      ? '多种音色'
+      : instrumentName([...clipInstruments][0] ?? track.instrumentId)
 
   return (
     <div className="tl-row" style={{ height: TRACK_HEIGHT }} data-testid="track-row">
       <div
         className={`tl-head${track.muted ? ' muted' : ''}`}
         style={{ width: TRACK_HEAD_WIDTH }}
-        onClick={() => onSelectTrack(track.id)}
+        onClick={() => {
+          onSelectClip(null)
+        }}
       >
         <div className="tl-head-top">
           <span className="tl-name" title={track.name}>
@@ -83,7 +91,7 @@ export function TrackLane(props: TrackLaneProps): React.JSX.Element {
           </button>
         </div>
         <div className="tl-head-bottom">
-          <span className="tl-inst">{instrumentName(instrument)}</span>
+          <span className="tl-inst">{instrumentText}</span>
           <button
             className="tl-icon tl-icon-warn"
             onClick={(event) => {
@@ -103,7 +111,6 @@ export function TrackLane(props: TrackLaneProps): React.JSX.Element {
         style={{ width: `${laneWidth}px` }}
         onClick={() => {
           onSelectClip(null)
-          onSelectTrack(track.id)
         }}
       >
         {track.clips.map((clip) => {
@@ -115,15 +122,13 @@ export function TrackLane(props: TrackLaneProps): React.JSX.Element {
               source={source}
               pxPerSec={pxPerSec}
               index={index}
+              instrumentText={instrumentName(clipInstrumentId(track, clip))}
               selected={clip.id === selectedClipId}
               onSelect={() => {
                 onSelectClip(clip.id)
-                onSelectTrack(track.id)
               }}
               onMove={(startSec) => onMoveClip(clip.id, startSec)}
               onResize={(durationSec) => onResizeClip(clip.id, durationSec)}
-              onDuplicate={() => onDuplicateClip(clip.id)}
-              onRemove={() => onRemoveClip(clip.id)}
             />
           )
         })}
@@ -153,16 +158,15 @@ interface ClipBlockProps {
   source: ProjectSource | undefined
   pxPerSec: number
   index: number
+  instrumentText: string
   selected: boolean
   onSelect: () => void
   onMove: (startSec: number) => void
   onResize: (durationSec: number) => void
-  onDuplicate: () => void
-  onRemove: () => void
 }
 
 function ClipBlock(props: ClipBlockProps): React.JSX.Element {
-  const { clip, source, pxPerSec, index, selected, onSelect, onMove, onResize, onDuplicate, onRemove } =
+  const { clip, source, pxPerSec, index, instrumentText, selected, onSelect, onMove, onResize } =
     props
 
   /** 拖动期间的临时位置。null 表示没在拖，用 clip.startSec */
@@ -201,7 +205,7 @@ function ClipBlock(props: ClipBlockProps): React.JSX.Element {
       if (resize === null || resize.pointerId !== event.pointerId) return
       const deltaSec = (event.clientX - resize.originX) / pxPerSec
       const next = snapSec(resize.originDuration + deltaSec)
-      setDragDuration(Math.max(next, 0.5))
+      setDragDuration(Math.max(next, MIN_CLIP_SEC))
     },
     [pxPerSec],
   )
@@ -329,6 +333,7 @@ function ClipBlock(props: ClipBlockProps): React.JSX.Element {
           loopWidth={source.durationSec * pxPerSec}
         />
       )}
+      <span className="tl-clip-inst">{instrumentText}</span>
       <span className="tl-clip-label">{shownDuration.toFixed(1)}s</span>
 
       <div
@@ -338,35 +343,9 @@ function ClipBlock(props: ClipBlockProps): React.JSX.Element {
         onPointerUp={finishResize}
         onPointerCancel={finishResize}
         data-testid="clip-resize"
-        title="拖我拉长，超出的部分会自动重复"
-        aria-label="拉长片段"
+        title="拖我拉长或缩短，超出的部分会自动重复"
+        aria-label="拉长或缩短片段"
       />
-
-      {selected && (
-        <div className="tl-clip-menu" onPointerDown={(event) => event.stopPropagation()}>
-          <button
-            onClick={(event) => {
-              event.stopPropagation()
-              onDuplicate()
-            }}
-            data-testid="clip-duplicate"
-            title="复制一份接在后面"
-          >
-            复制
-          </button>
-          <button
-            className="danger"
-            onClick={(event) => {
-              event.stopPropagation()
-              onRemove()
-            }}
-            data-testid="clip-remove"
-            title="删掉这块"
-          >
-            删除
-          </button>
-        </div>
-      )}
     </div>
   )
 }

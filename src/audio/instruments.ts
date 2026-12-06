@@ -7,8 +7,8 @@
  *
  * - **按需加载**：只有真的要用某个乐器才下载，下载过就常驻内存。
  * - **不阻塞首屏**：默认只预置钢琴，其余等用户切换时才拉。
- * - **变调靠 playbackRate**：采样每三个半音一个，挪到目标音高最多差 1.5 个半音，
- *   钢琴吉他这类听不太出来。
+ * - **变调靠 playbackRate**：文件里每个半音都有采样，实际几乎不需要变调；
+ *   Basic Pitch 输出带小数音分时，才用最近的采样微调，最大半个半音。
  *
  * 音色文件由 scripts/fetch-instruments.mjs 取到 public/instruments/。
  */
@@ -50,8 +50,31 @@ export function findInstrument(id: string): InstrumentDef | undefined {
 }
 
 const SAMPLE_FILE_REGEX =
-  /"([A-G]#?-?\d+)":\s*"data:audio\/[a-z0-9]+;base64,([A-Za-z0-9+/=]+)"/g
-const SEMITONES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
+  /"([A-G](?:#|b)?-?\d+)":\s*"data:audio\/[a-z0-9]+;base64,([A-Za-z0-9+/=]+)"/g
+
+/**
+ * FluidR3_GM 的文件里黑键写作降号（Bb0、Db1…），不是升号。
+ * 只认升号会丢掉 36 个采样，黑键只能靠邻近的白键变调，音准和音色都会差一截。
+ */
+const PITCH_CLASS: Readonly<Record<string, number>> = {
+  C: 0,
+  'C#': 1,
+  Db: 1,
+  D: 2,
+  'D#': 3,
+  Eb: 3,
+  E: 4,
+  F: 5,
+  'F#': 6,
+  Gb: 6,
+  G: 7,
+  'G#': 8,
+  Ab: 8,
+  A: 9,
+  'A#': 10,
+  Bb: 10,
+  B: 11,
+}
 
 export type SamplePool = Array<[number, AudioBuffer]>
 
@@ -85,14 +108,14 @@ export function audioContext(): AudioContext {
   return ctx
 }
 
-/** 音名转 MIDI。C4 = 60，A4 = 69。 */
+/** 音名转 MIDI。C4 = 60，A4 = 69；降号（Bb）与升号（A#）都认。 */
 function noteNameToMidi(name: string): number | null {
-  const match = /^([A-G]#?)(-?\d+)$/.exec(name)
+  const match = /^([A-G](?:#|b)?)(-?\d+)$/.exec(name)
   if (match === null) return null
   const pitch = match[1] ?? ''
   const octave = Number(match[2] ?? '0')
-  const index = SEMITONES.indexOf(pitch)
-  if (index < 0) return null
+  const index = PITCH_CLASS[pitch]
+  if (index === undefined) return null
   return index + (octave + 1) * 12
 }
 
@@ -174,7 +197,7 @@ export function loadInstrument(
   return task
 }
 
-/** 找离目标音高最近的采样。采样每三个半音一个，误差最多 1.5 个半音。 */
+/** 找离目标音高最近的采样。文件里每个半音一个，只有小数音分才会差一点。 */
 function nearestSample(pool: SamplePool, midi: number): [number, AudioBuffer] {
   let best = pool[0]!
   let bestDistance = Math.abs(best[0] - midi)

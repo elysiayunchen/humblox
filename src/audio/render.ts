@@ -54,7 +54,7 @@ export interface RenderResult {
   instrumentIds: string[]
 }
 
-/** 找离目标音高最近的采样。和播放器同一套规则：每三个半音一个采样。 */
+/** 找离目标音高最近的采样。和播放器同一套规则：每个半音一个采样。 */
 function nearestSample(pool: SamplePool, midi: number): [number, AudioBuffer] {
   let best = pool[0]!
   let bestDistance = Math.abs(best[0] - midi)

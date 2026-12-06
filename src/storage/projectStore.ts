@@ -38,6 +38,11 @@ export interface ProjectSource {
     inferenceMs: number
     backend: string
   }
+  /**
+   * 这段音符是从「深度清洗」之后的人声轨上重新转出来的。
+   * 原始 audio 字段仍然是最早那一版录音，一个字节都没动（P5：原声永存）。
+   */
+  cleaned?: boolean
 }
 
 export interface ProjectFileV2 {
@@ -345,6 +350,7 @@ export async function appendSource(
                       sourceId: source.id,
                       startSec: options.startSec ?? startOfTimeline(withSource.tracks),
                       durationSec: source.durationSec,
+                      instrumentId: options.instrumentId,
                     },
                   ],
                 }
@@ -355,10 +361,11 @@ export async function appendSource(
     }
 
     const startSec = options.startSec ?? nextStart(withSource.tracks)
+    const instrumentId = options.instrumentId ?? DEFAULT_INSTRUMENT_ID
     const track: Track = {
       id: crypto.randomUUID(),
       name: defaultTrackName(withSource.tracks.length),
-      instrumentId: options.instrumentId ?? DEFAULT_INSTRUMENT_ID,
+      instrumentId,
       gain: 1,
       muted: false,
       clips: [
@@ -367,6 +374,7 @@ export async function appendSource(
           sourceId: source.id,
           startSec,
           durationSec: source.durationSec,
+          instrumentId,
         },
       ],
     }

@@ -371,7 +371,7 @@
 
 .tl-clip-label {
   position: absolute;
-  right: 5px;
+  left: 5px;
   bottom: 2px;
   font-family: var(--mono);
   font-size: 9px;
@@ -379,33 +379,55 @@
   pointer-events: none;
 }
 
-.tl-clip-menu {
+/* 每块自己的音色。轨头写「多种音色」时，靠这块小字认出具体是哪一块。 */
+.tl-clip-inst {
   position: absolute;
+  left: 5px;
   top: 2px;
-  right: 2px;
-  display: flex;
-  gap: 3px;
-  z-index: 6;
+  font-size: 9px;
+  line-height: 1.2;
+  opacity: 0.72;
+  pointer-events: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: calc(100% - 60px);
 }
 
-.tl-clip-menu button {
+.studio-clip-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.studio-clip-actions-label {
+  margin-right: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.studio-clip-actions button {
   font: inherit;
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1;
-  padding: 3px 6px;
-  border-radius: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
   border: 1px solid var(--border);
-  background: var(--surface);
+  background: var(--bg);
   color: var(--text);
   cursor: pointer;
+  white-space: nowrap;
 }
 
-.tl-clip-menu button:hover {
+.studio-clip-actions button:hover {
   border-color: var(--accent);
   color: var(--accent);
 }
 
-.tl-clip-menu button.danger:hover {
+.studio-clip-actions button.danger:hover {
   border-color: var(--danger);
   color: var(--danger);
 }
@@ -441,10 +463,10 @@
   background: var(--accent);
 }
 
-/* ---------- 录音中 / 转谱中 ---------- */
+/* ---------- 录音中 / 转谱中 / 刚录完（都在控制台里） ---------- */
 
 .studio-live {
-  margin: 10px 22px 0;
+  margin: 0;
   padding: 10px 14px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -455,9 +477,33 @@
 
 .studio-live-head {
   display: flex;
+  align-items: center;
   justify-content: space-between;
+  gap: 12px;
   font-size: 12px;
   color: var(--text-dim);
+}
+
+.studio-take {
+  margin: 0;
+  padding: 8px 14px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  display: grid;
+  gap: 4px;
+}
+
+.studio-take-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+/* 控制台里只要一条窄波形，不抢时间轴的空间 */
+.studio-take .waveform-notes {
+  height: 74px;
+  margin-bottom: 0;
 }
 
 .studio-working {
@@ -465,7 +511,7 @@
   align-items: center;
   justify-content: center;
   gap: 12px;
-  padding: 14px;
+  padding: 10px;
   font-size: 13px;
   color: var(--text-dim);
 }

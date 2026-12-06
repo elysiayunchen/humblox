@@ -104,16 +104,21 @@ test('录两段、拖动、刷新、复制、换音色', async ({ page }) => {
   const afterDur = Number(await stretched.getAttribute('data-duration-sec'))
   expect(afterDur).toBeGreaterThan(beforeDur + 1)
 
-  // 换音色：面板展开，选竖琴，第一条轨的头像要跟着变
+  // 换音色：音色属于块。选中第一块换竖琴，另一块仍是钢琴，轨头写「多种音色」
   await page.getByTestId('instrument-toggle').click()
   await expect(page.getByTestId('instrument-palette')).toBeVisible()
   await page.getByTestId('instrument-orchestral_harp').click()
-  await expect(page.getByTestId('track-row').first().locator('.tl-inst')).toHaveText('竖琴')
+  await expect(page.getByTestId('clip-block').first().locator('.tl-clip-inst')).toHaveText('竖琴', {
+    timeout: 90_000,
+  })
+  await expect(page.getByTestId('clip-block').nth(1).locator('.tl-clip-inst')).toHaveText('钢琴')
+  await expect(page.getByTestId('track-row').first().locator('.tl-inst')).toHaveText('多种音色')
 
   // 刷新后音色也得记住
   await page.reload()
   await waitForTrackCount(page, 2)
-  await expect(page.getByTestId('track-row').first().locator('.tl-inst')).toHaveText('竖琴')
+  await expect(page.getByTestId('clip-block').first().locator('.tl-clip-inst')).toHaveText('竖琴')
+  await expect(page.getByTestId('track-row').first().locator('.tl-inst')).toHaveText('多种音色')
 
   // 静音
   const mute = page.getByTestId('track-mute').first()
@@ -126,9 +131,10 @@ test('播放会走播放头，删掉积木工程变空', async ({ page }) => {
   await recordOnce(page)
   await waitForTrackCount(page, 1)
 
-  // 录完会自动播一遍。等它播完（按钮从「停」变回「▶ 播放」），
-  // 否则这里点下去是「停止」而不是「播放」
+  // 录完会单独回放刚录的这块。等音色真的加载完（状态变成「已经成块」），
+  // 再点整首播放；否则第一次加载音色会让播放头停在 0。
   const playButton = page.getByTestId('studio-play')
+  await expect(page.getByTestId('studio-message')).toContainText('已经成块', { timeout: 90_000 })
   await expect(playButton).toHaveText(/播放/, { timeout: 60_000 })
 
   const playhead = page.getByTestId('timeline-playhead')
@@ -157,7 +163,8 @@ test('连续快速拖两次，两次都生效（写库竞态回归）', async ({
   await page.goto('/')
   await recordOnce(page)
   await waitForTrackCount(page, 1)
-  // 等自动播放结束，避免和播放抢写库时机
+  // 等自动回放准备完，避免和播放抢写库时机
+  await expect(page.getByTestId('studio-message')).toContainText('已经成块', { timeout: 90_000 })
   await expect(page.getByTestId('studio-play')).toHaveText(/播放/, { timeout: 90_000 })
 
   const clip = page.getByTestId('clip-block').first()

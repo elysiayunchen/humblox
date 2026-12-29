@@ -22,6 +22,7 @@ import {
   type Track,
   type TrackClip,
 } from '@core/timeline'
+import { parseProjectText, serializeProject } from '@storage/projectFile'
 import { createAudioMonitor, type AudioMonitor } from '@audio/audioMonitor'
 import {
   describeMicError,
@@ -64,7 +65,7 @@ import { SpectrumMeter } from './SpectrumMeter'
 import { WaveformNotes } from './WaveformNotes'
 import { TRACK_HEAD_WIDTH, TRACK_HEIGHT, TimelineRuler, TrackLane } from './TrackLane'
 
-type Stage = 'idle' | 'recording' | 'working'
+type Stage = 'idle' | 'requesting' | 'recording' | 'working'
 
 /** 刚录完的一段。留在控制台下面，让人马上看见波形和音符。 */
 interface LastTake {
@@ -123,6 +124,19 @@ export function StudioPage(): React.JSX.Element {
   const [micMuted, setMicMuted] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
   const [exporting, setExporting] = useState(false)
+  /** 「更多」菜单：片段架、导入、撤销、清空都收在这里，底部常驻按钮才不超 5 个 */
+  const [moreOpen, setMoreOpen] = useState(false)
+  const [shelfOpen, setShelfOpen] = useState(false)
+  /** 片段架上正在改名的录音 id。null 表示没有在改名 */
+  const [renamingSourceId, setRenamingSourceId] = useState<string | null>(null)
+  const [sourceNameDraft, setSourceNameDraft] = useState('')
+  /** 片段架的波形缩略图。解码是按需做的，缓存起来，翻来翻去不重算 */
+  const [shelfWaveforms, setShelfWaveforms] = useState<Record<string, WaveformData>>({})
+  /** 刚做完可撤销的操作时，底部出现一条带「撤销」的提示 */
+  const [undoToast, setUndoToast] = useState<string | null>(null)
+  const [undoCount, setUndoCount] = useState(0)
+  const [engineFailed, setEngineFailed] = useState(false)
+  const [transcribeRetryAvailable, setTranscribeRetryAvailable] = useState(false)
   /** 可用的麦克风列表。没授权时浏览器会隐藏设备名，只能显示序号 */
   const [micDevices, setMicDevices] = useState<Array<{ deviceId: string; label: string }>>([])
   const [deviceId, setDeviceId] = useState('')
@@ -151,8 +165,26 @@ export function StudioPage(): React.JSX.Element {
   const cleanCancelRef = useRef<(() => void) | null>(null)
   /** 录音是在回调里触发的，读 state 会拿到旧值 */
   const deviceIdRef = useRef('')
+  /**
+   * 撤销栈。存的是每次编辑前的工程快照（null 表示当时还没有工程）。
+   * 只在内存里：刷新页面就清空。P5 要求操作可撤销，M2 的底线是删除和清空能找回。
+   */
+  const undoStackRef = useRef<Array<ProjectFileV2 | null>>([])
+  /** 改名时按 Esc 取消，blur 不应再提交一次 */
+  const cancelRenameRef = useRef(false)
+  const importInputRef = useRef<HTMLInputElement | null>(null)
+  const failedAudioRef = useRef<Blob | null>(null)
 
   projectRef.current = project
+
+  const prepareEngine = useCallback(() => {
+    setEngineReady(false)
+    setEngineFailed(false)
+    void warmup().then(
+      () => setEngineReady(true),
+      () => setEngineFailed(true),
+    )
+  }, [])
 
   // 拿一次麦克风列表。机器上常有多个输入（内置麦、耳麦、虚拟设备），
   // 选错那个的表现就是「怎么哼都没反应」，所以这个下拉必须有
@@ -167,11 +199,8 @@ export function StudioPage(): React.JSX.Element {
   }, [])
 
   useEffect(() => {
-    void warmup().then(
-      () => setEngineReady(true),
-      () => setEngineReady(true),
-    )
-  }, [])
+    prepareEngine()
+  }, [prepareEngine])
 
   useEffect(() => {
     let active = true
@@ -188,6 +217,36 @@ export function StudioPage(): React.JSX.Element {
       active = false
     }
   }, [])
+
+  // 片段架打开时才解码波形缩略图；解码过就缓存，反复开关不重算
+  useEffect(() => {
+    if (!shelfOpen || project === null) return
+    const missing = project.sources.filter((source) => shelfWaveforms[source.id] === undefined)
+    if (missing.length === 0) return
+
+    let active = true
+    void (async () => {
+      for (const source of missing) {
+        try {
+          const decodeCtx = new AudioContext()
+          let decoded: AudioBuffer
+          try {
+            decoded = await decodeCtx.decodeAudioData(await source.audio.arrayBuffer())
+          } finally {
+            void decodeCtx.close()
+          }
+          if (!active) return
+          const waveform = extractWaveform(decoded)
+          setShelfWaveforms((previous) => ({ ...previous, [source.id]: waveform }))
+        } catch {
+          // 缩略图只是装饰，解不出来也不挡试听和删除
+        }
+      }
+    })()
+    return () => {
+      active = false
+    }
+  }, [project, shelfOpen, shelfWaveforms])
 
   useEffect(() => {
     return () => {
@@ -259,6 +318,18 @@ export function StudioPage(): React.JSX.Element {
   }, [])
 
   /**
+   * 撤销栈。存的是每次编辑前的工程快照（null 表示当时还没有工程）。
+   * 只在内存里：刷新页面就清空。P5 要求操作可撤销，M2 的底线是删除和清空能找回。
+   */
+  const pushUndo = useCallback((file: ProjectFileV2 | null) => {
+    const stack = undoStackRef.current
+    stack.push(file)
+    // 只留最近 30 步，避免长时间编辑把整份录音一直攥在内存里
+    if (stack.length > 30) stack.shift()
+    setUndoCount(stack.length)
+  }, [])
+
+  /**
    * 单独试听一段音符。换音色、试听一块、录完回放都走这里。
    * 不启动播放头，也不把整首歌一起放——用户要听的是「这一块换了音色之后什么样」。
    */
@@ -321,7 +392,9 @@ export function StudioPage(): React.JSX.Element {
 
   const runTranscribe = useCallback(async (blob: Blob) => {
     setStage('working')
-    setMessage('正在听懂你哼的旋律……')
+    setTranscribeRetryAvailable(false)
+    failedAudioRef.current = null
+    setMessage('正在读取录音……')
     try {
       const data = await blob.arrayBuffer()
       const decodeCtx = new AudioContext()
@@ -332,9 +405,20 @@ export function StudioPage(): React.JSX.Element {
         void decodeCtx.close()
       }
 
-      const result = await transcribeAudioBuffer(decoded, undefined, {
+      setMessage('正在识别旋律……0%')
+      let lastProgressMark = -10
+      const result = await transcribeAudioBuffer(decoded, (ratio) => {
+        const safeRatio = Number.isFinite(ratio) ? Math.min(Math.max(ratio, 0), 1) : 0
+        const percent = Math.round(safeRatio * 100)
+        const progressMark = Math.floor(percent / 10) * 10
+        if (progressMark <= lastProgressMark) return
+        lastProgressMark = progressMark
+        setMessage(`正在识别旋律……${progressMark}%`)
+      }, {
         sensitivity: sensitivityRef.current,
+        fillStablePitchGaps: true,
       })
+      setMessage('正在整理识别结果……')
       const waveform = extractWaveform(decoded)
       // 底噪高过这条线就不是「哼得含糊」，而是环境在响——两种建议不一样
       const tooNoisy = result.noise.snrDb < NOISY_SNR_DB
@@ -373,6 +457,9 @@ export function StudioPage(): React.JSX.Element {
       }
 
       const next = await appendSource(source, { instrumentId: instrumentIdRef.current })
+      // 录音也是一次编辑：撤销要能把这段新内容收回去
+      pushUndo(projectRef.current)
+      setUndoToast(null)
       setProject(next)
 
       /*
@@ -433,6 +520,7 @@ export function StudioPage(): React.JSX.Element {
         instrumentId: instrumentIdRef.current,
       })
       setStage('idle')
+      failedAudioRef.current = null
       const instrumentId = instrumentIdRef.current
       const instrumentName = findInstrument(instrumentId)?.name ?? '音色'
       const blockMessage = `${result.notes.length} 个音，已经成块了。拖到别的位置，或者再哼一段。`
@@ -449,9 +537,12 @@ export function StudioPage(): React.JSX.Element {
         })
     } catch (error) {
       setStage('idle')
-      setMessage(error instanceof Error ? error.message : String(error))
+      failedAudioRef.current = blob
+      setTranscribeRetryAvailable(true)
+      setMessage('转谱没完成。原录音还在，可以重试识别。')
+      if (import.meta.env.DEV) console.error('转谱失败', error)
     }
-  }, [previewNotes, stopPlayback])
+  }, [previewNotes, pushUndo, stopPlayback])
 
   /**
    * 深度清洗：把这段录音的人声轨分离出来，重新转一次谱。
@@ -519,6 +610,7 @@ export function StudioPage(): React.JSX.Element {
       const result = await transcribeAudioBuffer(mono, undefined, {
         sensitivity: source.sensitivity ?? sensitivityRef.current,
         forceVerify: true,
+        fillStablePitchGaps: true,
       })
 
       const next = await updateSource(source.id, {
@@ -530,6 +622,8 @@ export function StudioPage(): React.JSX.Element {
           backend: `${result.engine.backend}+htdemucs`,
         },
       })
+      pushUndo(projectRef.current)
+      setUndoToast(null)
       setProject(next)
       setLastTake((previous) =>
         previous === null || previous.sourceId !== source.id
@@ -550,15 +644,17 @@ export function StudioPage(): React.JSX.Element {
       setCleanJob(null)
       cleanCancelRef.current = null
     }
-  }, [lastTake])
+  }, [lastTake, pushUndo])
 
   const startRecording = useCallback(async () => {
     setSilentWarning(false)
     setNoiseWarning(false)
-    setMessage('')
+    setStage('requesting')
+    setMessage('正在连接麦克风。请在浏览器提示中允许使用。')
     stopPlayback()
     try {
       const stream = await openMicrophone(deviceIdRef.current === '' ? undefined : deviceIdRef.current)
+      setMessage('麦克风已连接，正在准备录音……')
       activeStreamRef.current = stream
       setMicMuted(false)
       const recorder = new MediaRecorder(stream)
@@ -633,9 +729,9 @@ export function StudioPage(): React.JSX.Element {
       recorderRef.current?.stop()
       return
     }
-    if (stage === 'working') return
+    if (stage === 'requesting' || stage === 'working' || engineFailed) return
     void startRecording()
-  }, [stage, startRecording])
+  }, [engineFailed, stage, startRecording])
 
   /* ---------- 工程编辑 ---------- */
 
@@ -648,20 +744,70 @@ export function StudioPage(): React.JSX.Element {
    * 「拖了又弹回去」「怎么拖都不变」，播放自然还是原来的排队顺序。
    *
    * 整体写就简单了：最后写的总是包含全部修改的那份。
-   * 副作用放在 state 更新器里不算优雅，但必须拿到「编辑后的值」；
-   * saveProject 幂等，StrictMode 双调用写两次同一份数据，无害。
+   * 每次编辑前把旧工程压进撤销栈——删除、清空、导入都能原样找回。
    */
   const applyEdit = useCallback(
     (editor: (current: ProjectFileV2) => ProjectFileV2): void => {
-      setProject((current) => {
-        if (current === null) return current
-        const next = editor(current)
-        void saveProject(next)
-        return next
-      })
+      const current = projectRef.current
+      if (current === null) return
+      pushUndo(current)
+      setUndoToast(null)
+      const next = editor(current)
+      setProject(next)
+      void saveProject(next)
     },
-    [],
+    [pushUndo],
   )
+
+  const handleUndo = useCallback(() => {
+    const stack = undoStackRef.current
+    const snapshot = stack.pop()
+    if (snapshot === undefined) return
+    setUndoCount(stack.length)
+    setUndoToast(null)
+    setSelectedClipId(null)
+    stopPlayback()
+    setLastTake((previous) =>
+      previous !== null &&
+      snapshot !== null &&
+      snapshot.sources.some((source) => source.id === previous.sourceId)
+        ? previous
+        : null,
+    )
+
+    if (snapshot === null) {
+      void clearProject().then(() => {
+        setProject(null)
+        setMessage('已撤销。')
+      })
+      return
+    }
+
+    setProject(snapshot)
+    void saveProject(snapshot)
+    setMessage('已撤销，回到上一步。')
+  }, [stopPlayback])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (!(event.ctrlKey || event.metaKey) || event.shiftKey) return
+      if (event.key.toLowerCase() !== 'z') return
+      const target = event.target
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return
+      }
+      event.preventDefault()
+      handleUndo()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [handleUndo])
 
   const handleMoveClip = useCallback(
     (trackId: string, clipId: string, startSec: number) => {
@@ -783,6 +929,8 @@ export function StudioPage(): React.JSX.Element {
           )
           .filter((track) => track.clips.length > 0),
       }))
+      setUndoToast('已删掉这一块')
+      setMessage('删掉了。想找回来就点「撤销」。')
     },
     [applyEdit, stopPreview],
   )
@@ -807,6 +955,8 @@ export function StudioPage(): React.JSX.Element {
         ...current,
         tracks: current.tracks.filter((item) => item.id !== track.id),
       }))
+      setUndoToast(`已删掉「${track.name}」`)
+      setMessage('整条轨删掉了，录音还在片段架里，随时能找回来。')
     },
     [applyEdit],
   )
@@ -869,16 +1019,152 @@ export function StudioPage(): React.JSX.Element {
     [applyEdit, previewNotes, selectedClipId, stopPlayback],
   )
 
+  /* ---------- 片段架 ---------- */
+
+  const sourceLabel = useCallback(
+    (source: ProjectSource): string => {
+      const index = projectRef.current?.sources.findIndex((item) => item.id === source.id) ?? -1
+      return source.name?.trim() || `片段 ${index >= 0 ? index + 1 : 1}`
+    },
+    [],
+  )
+
+  /** 片段架里点卡片：只试听这一段，音色跟它在时间轴上的块走。 */
+  const handlePreviewSource = useCallback(
+    (source: ProjectSource) => {
+      const file = projectRef.current
+      if (file === null) return
+      const found = findClipsBySource(file.tracks, source.id)[0]
+      const instrumentId =
+        found === undefined ? instrumentIdRef.current : clipInstrumentId(found.track, found.clip)
+      const name = findInstrument(instrumentId)?.name ?? '音色'
+      stopPlayback()
+      const playback = previewNotes(source.notes, instrumentId, 0.55 * (found?.track.gain ?? 1))
+      setMessage(
+        isInstrumentLoaded(instrumentId)
+          ? `${sourceLabel(source)} · ${name}`
+          : `正在准备${name}……`,
+      )
+      void playback?.ready
+        .then(() => setMessage(`${sourceLabel(source)} · ${name}`))
+        .catch((error: unknown) => {
+          setMessage(`音色加载失败：${error instanceof Error ? error.message : String(error)}`)
+        })
+    },
+    [previewNotes, sourceLabel, stopPlayback],
+  )
+
+  const startRenameSource = useCallback(
+    (source: ProjectSource) => {
+      cancelRenameRef.current = false
+      setRenamingSourceId(source.id)
+      setSourceNameDraft(sourceLabel(source))
+    },
+    [sourceLabel],
+  )
+
+  const commitRenameSource = useCallback(
+    (sourceId: string) => {
+      if (cancelRenameRef.current) {
+        cancelRenameRef.current = false
+        setRenamingSourceId(null)
+        return
+      }
+      const name = sourceNameDraft.trim()
+      setRenamingSourceId(null)
+      if (name === '') return
+      applyEdit((current) => ({
+        ...current,
+        sources: current.sources.map((source) =>
+          source.id === sourceId ? { ...source, name } : source,
+        ),
+      }))
+    },
+    [applyEdit, sourceNameDraft],
+  )
+
+  /**
+   * 片段架上换音色：这段录音用到的所有积木一起换。
+   *
+   * 音色本身属于块（D-013），但片段架管的是「这一段录音」。
+   * 在这里换，意思就是「我这一段想用古筝」，所以所有引用它的块都跟着换。
+   */
+  const handleSourceInstrumentChange = useCallback(
+    (source: ProjectSource, id: string) => {
+      const file = projectRef.current
+      if (file === null) return
+      const blocks = findClipsBySource(file.tracks, source.id)
+      if (blocks.length === 0) {
+        setMessage('这段录音还没放上轨道，先摆一块再换音色。')
+        return
+      }
+      applyEdit((current) => ({
+        ...current,
+        tracks: current.tracks.map((track) => ({
+          ...track,
+          clips: track.clips.map((clip) =>
+            clip.sourceId === source.id ? { ...clip, instrumentId: id } : clip,
+          ),
+        })),
+      }))
+
+      const first = blocks[0]
+      const name = findInstrument(id)?.name ?? '新音色'
+      stopPlayback()
+      const playback = previewNotes(source.notes, id, 0.55 * (first?.track.gain ?? 1))
+      setMessage(`「${sourceLabel(source)}」换成${name}`)
+      void playback?.ready
+        .then(() => setMessage(`「${sourceLabel(source)}」换成${name}`))
+        .catch((error: unknown) => {
+          setMessage(`音色加载失败：${error instanceof Error ? error.message : String(error)}`)
+        })
+    },
+    [applyEdit, previewNotes, sourceLabel, stopPlayback],
+  )
+
+  const handleRemoveSource = useCallback(
+    (source: ProjectSource) => {
+      const file = projectRef.current
+      if (file === null) return
+      const blocks = findClipsBySource(file.tracks, source.id)
+      const label = sourceLabel(source)
+      const detail =
+        blocks.length > 0
+          ? `用到它的 ${blocks.length} 块积木会一起消失。`
+          : '这段录音会从片段架里消失。'
+      if (!window.confirm(`删掉「${label}」？${detail}`)) return
+
+      stopPlayback()
+      setSelectedClipId(null)
+      setLastTake((previous) => (previous?.sourceId === source.id ? null : previous))
+      applyEdit((current) => ({
+        ...current,
+        sources: current.sources.filter((item) => item.id !== source.id),
+        tracks: current.tracks
+          .map((track) => ({
+            ...track,
+            clips: track.clips.filter((clip) => clip.sourceId !== source.id),
+          }))
+          .filter((track) => track.clips.length > 0),
+      }))
+      setUndoToast(`已删掉「${label}」`)
+      setMessage('删掉了。原始录音和积木都能用「撤销」找回。')
+    },
+    [applyEdit, sourceLabel, stopPlayback],
+  )
+
   const handleClear = useCallback(() => {
-    if (!window.confirm('清空工程？所有录音都会消失，找不回来。')) return
+    if (!window.confirm('清空工程？所有录音都会从时间轴上消失，可以用撤销找回。')) return
     stopPlayback()
+    pushUndo(projectRef.current)
     void clearProject().then(() => {
       setProject(emptyProject())
       setSelectedClipId(null)
       setLastTake(null)
-      setMessage('清空了，从头再来。')
+      setUndoToast('工程已清空')
+      setMessage('清空了，从头再来。想找回就点「撤销」。')
     })
-  }, [stopPlayback])
+  }, [pushUndo, stopPlayback])
 
   /**
    * 导出 MIDI：只写音符，不写声音。
@@ -947,6 +1233,66 @@ export function StudioPage(): React.JSX.Element {
     }
   }, [])
 
+  /**
+   * 导出工程：把工程结构和原始录音一起打包成一个 JSON。
+   * 换电脑、换浏览器都能接着做；P5 的原始录音就在文件里。
+   */
+  const handleExportProject = useCallback(async () => {
+    const file = projectRef.current
+    if (file === null) return
+
+    setExporting(true)
+    setMessage('正在打包工程……')
+    try {
+      const text = await serializeProject(file)
+      downloadBlob(
+        new Blob([text], { type: 'application/json' }),
+        `humblox-${todayStamp()}.humblox.json`,
+      )
+      setExportOpen(false)
+      setMessage(
+        `工程导出好了：${file.tracks.length} 条轨、${countClips(file)} 块积木，录音都在文件里`,
+      )
+    } catch (error) {
+      setMessage(`工程导出失败：${error instanceof Error ? error.message : String(error)}`)
+    } finally {
+      setExporting(false)
+    }
+  }, [])
+
+  /** 导入工程：先解析校验，确认覆盖后再写库；覆盖前的那一份留在撤销栈里。 */
+  const handleImportProject = useCallback(
+    async (file: File) => {
+      try {
+        const imported = await parseProjectText(await file.text())
+        const current = projectRef.current
+        if (current !== null && (current.sources.length > 0 || current.tracks.length > 0)) {
+          if (!window.confirm('导入会替换当前工程，确定吗？导入后可以用撤销找回。')) return
+        }
+
+        stopPlayback()
+        pushUndo(current)
+        await saveProject(imported)
+        setProject(imported)
+        setSelectedClipId(null)
+        setLastTake(null)
+        setShelfOpen(false)
+        setMoreOpen(false)
+        setUndoToast('工程已导入')
+        setMessage(
+          `工程导入好了：${imported.tracks.length} 条轨、${countClips(imported)} 块积木`,
+        )
+      } catch (error) {
+        setMessage(
+          `工程导入失败：${error instanceof Error ? error.message : String(error)}`,
+        )
+      } finally {
+        if (importInputRef.current !== null) importInputRef.current.value = ''
+      }
+    },
+    [pushUndo, stopPlayback],
+  )
+
   /** 拖灵敏度滑杆：只影响下一次录音。已录好的片段不跟着变——
    *  工作台里每块积木是独立成品，改全局阈值会把它们一起搅乱。 */
   const handleSensitivityChange = useCallback((value: number) => {
@@ -994,7 +1340,10 @@ export function StudioPage(): React.JSX.Element {
             <div className="export-wrap">
               <button
                 className="studio-text-button"
-                onClick={() => setExportOpen((open) => !open)}
+                onClick={() => {
+                  setExportOpen((open) => !open)
+                  setMoreOpen(false)
+                }}
                 data-testid="export-toggle"
                 aria-expanded={exportOpen}
               >
@@ -1020,16 +1369,97 @@ export function StudioPage(): React.JSX.Element {
                     <span className="export-name">MIDI</span>
                     <span className="export-desc">音符文件，能在别的音乐软件里继续改</span>
                   </button>
-                  {exporting && <span className="export-busy">正在渲染，别关页面……</span>}
+                  <button
+                    className="export-item"
+                    onClick={() => void handleExportProject()}
+                    disabled={exporting}
+                    data-testid="export-project"
+                  >
+                    <span className="export-name">工程</span>
+                    <span className="export-desc">工程文件，换台电脑也能接着做</span>
+                  </button>
+                  {exporting && <span className="export-busy">正在打包，别关页面……</span>}
                 </div>
               )}
             </div>
           )}
-          {clipCount > 0 && (
-            <button className="studio-text-button" onClick={handleClear} data-testid="studio-clear">
-              清空
+
+          {/* 少用和危险的操作收进「更多」：清空不再占一个常驻按钮（D-010） */}
+          <div className="export-wrap">
+            <button
+              className="studio-text-button"
+              onClick={() => {
+                setMoreOpen((open) => !open)
+                setExportOpen(false)
+              }}
+              data-testid="more-toggle"
+              aria-expanded={moreOpen}
+            >
+              更多 {moreOpen ? '▴' : '▾'}
             </button>
-          )}
+            {moreOpen && (
+              <div className="export-menu" data-testid="more-menu">
+                <button
+                  className="export-item"
+                  onClick={() => {
+                    setShelfOpen(true)
+                    setMoreOpen(false)
+                  }}
+                  data-testid="more-shelf"
+                >
+                  <span className="export-name">片段架</span>
+                  <span className="export-desc">所有录过的片段，试听、换音色、改名、删除</span>
+                </button>
+                <button
+                  className="export-item"
+                  onClick={() => {
+                    setMoreOpen(false)
+                    importInputRef.current?.click()
+                  }}
+                  data-testid="more-import"
+                >
+                  <span className="export-name">导入工程</span>
+                  <span className="export-desc">打开之前导出的 .humblox.json 文件</span>
+                </button>
+                <button
+                  className="export-item"
+                  onClick={() => {
+                    setMoreOpen(false)
+                    handleUndo()
+                  }}
+                  disabled={undoCount === 0}
+                  data-testid="more-undo"
+                >
+                  <span className="export-name">撤销</span>
+                  <span className="export-desc">回到上一步（Ctrl+Z）</span>
+                </button>
+                {clipCount > 0 && (
+                  <button
+                    className="export-item danger"
+                    onClick={() => {
+                      setMoreOpen(false)
+                      handleClear()
+                    }}
+                    data-testid="studio-clear"
+                  >
+                    <span className="export-name">清空工程</span>
+                    <span className="export-desc">所有录音都会离开时间轴，可以用撤销找回</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".json,application/json"
+            hidden
+            data-testid="import-input"
+            onChange={(event) => {
+              const file = event.target.files?.[0]
+              if (file !== undefined) void handleImportProject(file)
+            }}
+          />
         </div>
       </header>
 
@@ -1037,8 +1467,18 @@ export function StudioPage(): React.JSX.Element {
         {tracks.length === 0 ? (
           <div className="studio-empty" data-testid="studio-empty">
             <p>还没有声音。</p>
-            <p className="dim">
-              {engineReady ? '点下面的圆按钮，哼一段试试。' : '正在准备转谱引擎……'}
+            <p
+              className="dim"
+              data-testid="studio-empty-hint"
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+            >
+              {engineFailed
+                ? '转谱引擎暂时不可用，请检查网络后重试。'
+                : engineReady
+                  ? '点下面的圆按钮，哼一段试试。'
+                  : '正在准备转谱引擎……'}
             </p>
           </div>
         ) : (
@@ -1092,6 +1532,127 @@ export function StudioPage(): React.JSX.Element {
       </main>
 
       <footer className="studio-dock">
+        {/* 片段架：录过的每一段都在这儿，是录音池的视图，不是另一条时间轴 */}
+        {shelfOpen && project !== null && (
+          <div className="studio-shelf" data-testid="studio-shelf">
+            <div className="studio-shelf-head">
+              <span>片段架 · {project.sources.length} 段</span>
+              <span className="studio-shelf-hint">
+                换音色会改掉用到这段录音的所有积木
+              </span>
+              <button
+                className="studio-text-button"
+                onClick={() => setShelfOpen(false)}
+                data-testid="shelf-close"
+              >
+                收起
+              </button>
+            </div>
+            {project.sources.length === 0 ? (
+              <p className="studio-shelf-empty">还没有录过片段。哼一段，它就会出现在这里。</p>
+            ) : (
+              <div className="studio-shelf-list">
+                {project.sources.map((source, index) => {
+                  const blocks = findClipsBySource(tracks, source.id)
+                  const instruments = new Set(
+                    blocks.map((block) => clipInstrumentId(block.track, block.clip)),
+                  )
+                  const instrumentText =
+                    instruments.size > 1
+                      ? '多种音色'
+                      : (findInstrument([...instruments][0] ?? instrumentId)?.name ?? '钢琴')
+                  const selectedInstrument =
+                    blocks[0] === undefined
+                      ? instrumentId
+                      : clipInstrumentId(blocks[0].track, blocks[0].clip)
+                  const label = source.name?.trim() || `片段 ${index + 1}`
+                  const waveform = shelfWaveforms[source.id]
+
+                  return (
+                    <article
+                      className="shelf-card"
+                      key={source.id}
+                      data-testid="shelf-card"
+                      data-source-id={source.id}
+                    >
+                      <button
+                        className="shelf-wave"
+                        onClick={() => handlePreviewSource(source)}
+                        data-testid="shelf-preview"
+                        aria-label={`试听${label}`}
+                        title="试听这一段"
+                      >
+                        {waveform === undefined ? (
+                          <span className="shelf-wave-empty">波形准备中……</span>
+                        ) : (
+                          <WaveformNotes waveform={waveform} notes={source.notes} />
+                        )}
+                      </button>
+                      <div className="shelf-meta">
+                        {renamingSourceId === source.id ? (
+                          <input
+                            className="shelf-name-input"
+                            value={sourceNameDraft}
+                            autoFocus
+                            onChange={(event) => setSourceNameDraft(event.target.value)}
+                            onBlur={() => commitRenameSource(source.id)}
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter') event.currentTarget.blur()
+                              if (event.key === 'Escape') {
+                                cancelRenameRef.current = true
+                                event.currentTarget.blur()
+                              }
+                            }}
+                            data-testid="shelf-name-input"
+                            aria-label="片段名字"
+                          />
+                        ) : (
+                          <span className="shelf-name" data-testid="shelf-name">
+                            {label}
+                          </span>
+                        )}
+                        <span className="shelf-sub">
+                          {source.durationSec.toFixed(1)} 秒 · {instrumentText}
+                        </span>
+                      </div>
+                      <div className="shelf-actions">
+                        <select
+                          value={selectedInstrument}
+                          onChange={(event) =>
+                            handleSourceInstrumentChange(source, event.target.value)
+                          }
+                          data-testid="shelf-instrument"
+                          aria-label={`${label}的音色`}
+                        >
+                          {INSTRUMENTS.map((item) => (
+                            <option key={item.id} value={item.id}>
+                              {item.name} · {item.mood}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          className="studio-text-button"
+                          onClick={() => startRenameSource(source)}
+                          data-testid="shelf-rename"
+                        >
+                          改名
+                        </button>
+                        <button
+                          className="studio-text-button danger"
+                          onClick={() => handleRemoveSource(source)}
+                          data-testid="shelf-remove"
+                        >
+                          删除
+                        </button>
+                      </div>
+                    </article>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="studio-dock-row">
           <div className="studio-inst-toggle">
             <button
@@ -1122,15 +1683,25 @@ export function StudioPage(): React.JSX.Element {
             <button
               className={`sing-button small${stage === 'recording' ? ' recording' : ''}`}
               onClick={handleMainButton}
-              disabled={stage === 'working'}
+              disabled={stage === 'requesting' || stage === 'working' || engineFailed}
               data-testid="studio-record"
-              aria-label={stage === 'recording' ? '停止哼唱' : '开始哼唱'}
+              aria-label={
+                stage === 'recording'
+                  ? '停止哼唱'
+                  : stage === 'requesting'
+                    ? '正在连接麦克风'
+                    : engineFailed
+                      ? '转谱引擎不可用'
+                      : '开始哼唱'
+              }
             >
               <span className="sing-button-ring" />
               {stage === 'recording' ? (
                 <span className="sing-button-sec small">{recordSec.toFixed(1)}</span>
               ) : (
-                <span className="sing-button-label">哼一段</span>
+                <span className="sing-button-label">
+                  {stage === 'requesting' ? '连接中' : engineFailed ? '暂不可用' : '哼一段'}
+                </span>
               )}
             </button>
           </div>
@@ -1190,8 +1761,8 @@ export function StudioPage(): React.JSX.Element {
           </div>
         )}
 
-        {stage === 'working' && (
-          <div className="studio-working" data-testid="studio-working">
+        {(stage === 'requesting' || stage === 'working') && (
+          <div className="studio-working" data-testid="studio-working" aria-hidden="true">
             <span className="sing-spinner" />
             <span>{message}</span>
           </div>
@@ -1285,15 +1856,55 @@ export function StudioPage(): React.JSX.Element {
             </select>
           </label>
 
-          <p className="studio-message" data-testid="studio-message">
+          <p
+            className="studio-message"
+            data-testid="studio-message"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+          >
             {message}
           </p>
+          {engineFailed && (
+            <button
+              className="studio-text-button"
+              onClick={prepareEngine}
+              data-testid="engine-retry"
+            >
+              重试准备转谱引擎
+            </button>
+          )}
+          {transcribeRetryAvailable && failedAudioRef.current !== null && (
+            <button
+              className="studio-text-button"
+              onClick={() => {
+                const failedAudio = failedAudioRef.current
+                if (failedAudio !== null) void runTranscribe(failedAudio)
+              }}
+              data-testid="transcribe-retry"
+            >
+              重试识别
+            </button>
+          )}
           {/*
             这里原来挂着「极简模式 / 高级信息」两个链接，等于在界面上摆了一道
             「我该用哪个」的选择题。产品只有一个界面，其他页面是排查用的，
             用地址直接进，不在界面上露脸。
           */}
         </div>
+
+        {undoToast !== null && (
+          <p className="studio-undo" data-testid="studio-undo-toast">
+            <span>{undoToast}</span>
+            <button
+              className="studio-undo-button"
+              onClick={handleUndo}
+              data-testid="studio-undo"
+            >
+              撤销
+            </button>
+          </p>
+        )}
 
         {silentWarning && (
           <p className="sing-warn">刚才麦克风几乎没收到声音，检查一下输入设备。</p>
@@ -1363,6 +1974,20 @@ function findClipBySource(
     if (clip !== undefined) return { track, clip }
   }
   return null
+}
+
+/** 一段录音可能被摆成好几块积木，片段架换音色/删除时要一起处理。 */
+function findClipsBySource(
+  tracks: readonly Track[],
+  sourceId: string,
+): Array<{ track: Track; clip: TrackClip }> {
+  const found: Array<{ track: Track; clip: TrackClip }> = []
+  for (const track of tracks) {
+    for (const clip of track.clips) {
+      if (clip.sourceId === sourceId) found.push({ track, clip })
+    }
+  }
+  return found
 }
 
 /** 在工程里按 id 找一块积木，连同它所在的轨道。 */

@@ -8,6 +8,7 @@
 import { useCallback, useRef, useState } from 'react'
 import {
   MIN_CLIP_SEC,
+  SNAP_SEC,
   clampStartSec,
   clipInstrumentId,
   snapSec,
@@ -63,11 +64,14 @@ export function TrackLane(props: TrackLaneProps): React.JSX.Element {
     clipInstruments.size > 1
       ? '多种音色'
       : instrumentName([...clipInstruments][0] ?? track.instrumentId)
+  // 选中这条轨上的任意一块时，轨头的小操作保持可见，鼠标移开也找得到
+  const hasSelection =
+    selectedClipId !== null && track.clips.some((clip) => clip.id === selectedClipId)
 
   return (
     <div className="tl-row" style={{ height: TRACK_HEIGHT }} data-testid="track-row">
       <div
-        className={`tl-head${track.muted ? ' muted' : ''}`}
+        className={`tl-head${track.muted ? ' muted' : ''}${hasSelection ? ' active' : ''}`}
         style={{ width: TRACK_HEAD_WIDTH }}
         onClick={() => {
           onSelectClip(null)
@@ -185,7 +189,7 @@ function ClipBlock(props: ClipBlockProps): React.JSX.Element {
 
   /** 右边缘拉伸：比原录音长就自动循环，这是「一段旋律重复四遍」的做法 */
   const handleResizeDown = useCallback(
-    (event: React.PointerEvent<HTMLDivElement>) => {
+    (event: React.PointerEvent<HTMLButtonElement>) => {
       if (event.button !== 0) return
       event.stopPropagation()
       onSelect()
@@ -200,7 +204,7 @@ function ClipBlock(props: ClipBlockProps): React.JSX.Element {
   )
 
   const handleResizeMove = useCallback(
-    (event: React.PointerEvent<HTMLDivElement>) => {
+    (event: React.PointerEvent<HTMLButtonElement>) => {
       const resize = resizeRef.current
       if (resize === null || resize.pointerId !== event.pointerId) return
       const deltaSec = (event.clientX - resize.originX) / pxPerSec
@@ -211,7 +215,7 @@ function ClipBlock(props: ClipBlockProps): React.JSX.Element {
   )
 
   const finishResize = useCallback(
-    (event: React.PointerEvent<HTMLDivElement>) => {
+    (event: React.PointerEvent<HTMLButtonElement>) => {
       const resize = resizeRef.current
       if (resize === null || resize.pointerId !== event.pointerId) return
       resizeRef.current = null
@@ -304,6 +308,31 @@ function ClipBlock(props: ClipBlockProps): React.JSX.Element {
     [onSelect],
   )
 
+  const handleMoveKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLButtonElement>) => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+      event.preventDefault()
+      const direction = event.key === 'ArrowLeft' ? -1 : 1
+      const step = event.shiftKey ? 1 : SNAP_SEC
+      onSelect()
+      onMove(clampStartSec(snapSec(clip.startSec + direction * step)))
+    },
+    [clip.startSec, onMove, onSelect],
+  )
+
+  const handleResizeKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLButtonElement>) => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+      event.preventDefault()
+      event.stopPropagation()
+      const direction = event.key === 'ArrowLeft' ? -1 : 1
+      const step = event.shiftKey ? 1 : SNAP_SEC
+      onSelect()
+      onResize(Math.max(MIN_CLIP_SEC, snapSec(clip.durationSec + direction * step)))
+    },
+    [clip.durationSec, onResize, onSelect],
+  )
+
   const rounds = Math.max(1, Math.ceil(shownDuration / Math.max(source?.durationSec ?? 1, 0.001)))
 
   return (
@@ -319,32 +348,42 @@ function ClipBlock(props: ClipBlockProps): React.JSX.Element {
       data-clip-id={clip.id}
       data-start-sec={shownStart.toFixed(2)}
       data-duration-sec={shownDuration.toFixed(2)}
-      role="button"
-      tabIndex={0}
-      aria-label={`片段，第 ${shownStart.toFixed(1)} 秒开始`}
     >
-      {source !== undefined && (
-        <ClipNotes
-          notes={source.notes}
-          sourceDuration={source.durationSec}
-          rounds={rounds}
-          width={width}
-          height={TRACK_HEIGHT - 22}
-          loopWidth={source.durationSec * pxPerSec}
-        />
-      )}
-      <span className="tl-clip-inst">{instrumentText}</span>
-      <span className="tl-clip-label">{shownDuration.toFixed(1)}s</span>
+      <button
+        type="button"
+        className="tl-clip-content"
+        onKeyDown={handleMoveKeyDown}
+        data-testid="clip-keyboard-move"
+        aria-label={`片段从 ${shownStart.toFixed(1)} 秒开始，长 ${shownDuration.toFixed(1)} 秒。聚焦后按左右方向键移动，Shift 加速。`}
+        aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight"
+        title="聚焦后按 ←/→ 移动，Shift 加速"
+      >
+        {source !== undefined && (
+          <ClipNotes
+            notes={source.notes}
+            sourceDuration={source.durationSec}
+            rounds={rounds}
+            width={width}
+            height={TRACK_HEIGHT - 22}
+            loopWidth={source.durationSec * pxPerSec}
+          />
+        )}
+        <span className="tl-clip-inst">{instrumentText}</span>
+        <span className="tl-clip-label">{shownDuration.toFixed(1)}s</span>
+      </button>
 
-      <div
+      <button
+        type="button"
         className="tl-clip-resize"
         onPointerDown={handleResizeDown}
         onPointerMove={handleResizeMove}
         onPointerUp={finishResize}
         onPointerCancel={finishResize}
+        onKeyDown={handleResizeKeyDown}
         data-testid="clip-resize"
-        title="拖我拉长或缩短，超出的部分会自动重复"
-        aria-label="拉长或缩短片段"
+        aria-label={`调整片段长度，当前 ${shownDuration.toFixed(2)} 秒。聚焦后按左右方向键调整，Shift 加速。`}
+        aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight"
+        title="聚焦后按 ←/→ 调整长度，Shift 加速。也可拖动拉伸"
       />
     </div>
   )

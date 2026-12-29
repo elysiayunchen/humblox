@@ -101,6 +101,45 @@ test('空工程时没有导出入口', async ({ page }) => {
   await expect(page.getByTestId('export-toggle')).toHaveCount(0)
 })
 
+test('工程文件导出再导入：录音、轨道和积木都回来', async ({ page }) => {
+  await page.goto('/')
+  await recordOnce(page)
+
+  await page.getByTestId('export-toggle').click()
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByTestId('export-project').click(),
+  ])
+
+  expect(download.suggestedFilename()).toMatch(/^humblox-\d{4}-\d{2}-\d{2}\.humblox\.json$/)
+  const bytes = await saveDownload(download)
+  const parsed = JSON.parse(bytes.toString('utf8')) as {
+    format: string
+    sources: Array<{ audioBase64: string }>
+    tracks: unknown[]
+  }
+  expect(parsed.format).toBe('humblox-project')
+  expect(parsed.sources).toHaveLength(1)
+  expect(parsed.sources[0]?.audioBase64.length ?? 0).toBeGreaterThan(100)
+  expect(parsed.tracks).toHaveLength(1)
+
+  // 清空后从文件导入，工程要完整回来
+  page.once('dialog', (dialog) => void dialog.accept())
+  await page.getByTestId('more-toggle').click()
+  await page.getByTestId('studio-clear').click()
+  await expect(page.getByTestId('studio-empty')).toBeVisible()
+
+  await page.getByTestId('import-input').setInputFiles({
+    name: 'song.humblox.json',
+    mimeType: 'application/json',
+    buffer: bytes,
+  })
+  await expect(page.getByTestId('clip-block')).toHaveCount(1)
+  await expect(page.getByTestId('studio-message')).toContainText('工程导入好了')
+  // 导入也是可撤销的
+  await expect(page.getByTestId('studio-undo-toast')).toBeVisible()
+})
+
 test('块范围之外必须静音（残音回归）', async ({ page }) => {
   await page.goto('/')
   await recordOnce(page) // 录约 2.2 秒，块覆盖 0–2.2s

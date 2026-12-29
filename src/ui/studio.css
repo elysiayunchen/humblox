@@ -297,6 +297,27 @@
   z-index: 4;
 }
 
+.tl-clip-content {
+  position: absolute;
+  inset: 0 14px 0 0;
+  z-index: 1;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: inherit;
+}
+
+.tl-clip-content:focus-visible {
+  z-index: 2;
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 .tl-clip.color-0 {
   --clip-bg: #f6e3ea;
   --clip-border: #d69bb1;
@@ -680,9 +701,19 @@
   top: 0;
   right: 0;
   bottom: 0;
-  width: 9px;
+  z-index: 3;
+  width: 14px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
   cursor: ew-resize;
   touch-action: none;
+}
+
+.tl-clip-resize:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .tl-clip-resize::after {
@@ -700,7 +731,8 @@
 }
 
 .tl-clip:hover .tl-clip-resize::after,
-.tl-clip.selected .tl-clip-resize::after {
+.tl-clip.selected .tl-clip-resize::after,
+.tl-clip-resize:focus-visible::after {
   opacity: 0.45;
 }
 
@@ -832,4 +864,257 @@
   background: var(--danger);
   border-color: var(--danger);
   color: #fff;
+}
+
+/* 轨头小操作默认让位给内容：悬停、键盘聚焦或选中这条轨的块时才出现（D-010） */
+.tl-head .tl-icon {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+.tl-head:hover .tl-icon,
+.tl-head:focus-within .tl-icon,
+.tl-head.active .tl-icon {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* 触屏没有悬停，别把静音和删除藏在看不见的地方 */
+@media (hover: none) {
+  .tl-head .tl-icon {
+    opacity: 0.65;
+    pointer-events: auto;
+  }
+}
+
+/* ---------- 片段架 ---------- */
+
+.studio-shelf {
+  display: grid;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+
+.studio-shelf-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.studio-shelf-hint {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio-shelf-empty {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.studio-shelf-list {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+  scrollbar-width: thin;
+}
+
+.shelf-card {
+  flex: 0 0 264px;
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.shelf-wave {
+  display: block;
+  width: 100%;
+  height: 56px;
+  padding: 0;
+  overflow: hidden;
+  border: none;
+  border-radius: 6px;
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.shelf-wave:hover {
+  outline: 1px solid var(--accent);
+}
+
+.shelf-wave .waveform-notes {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  pointer-events: none;
+}
+
+.shelf-wave-empty {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.shelf-meta {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.shelf-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.shelf-name-input {
+  width: 100%;
+  font: inherit;
+  font-size: 12.5px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--accent);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.shelf-sub {
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+
+.shelf-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.shelf-actions select {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-size: 11.5px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.shelf-actions select:hover {
+  border-color: var(--accent);
+}
+
+.studio-text-button.danger:hover {
+  color: var(--danger);
+}
+
+.export-item.danger:hover:not(:disabled) {
+  color: var(--danger);
+}
+
+/* 可撤销提示：只在刚做了删除、清空、导入之后出现 */
+.studio-undo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.studio-undo-button {
+  font: inherit;
+  font-size: 11px;
+  padding: 3px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.studio-undo-button:hover {
+  background: var(--accent);
+  color: #fff;
+}
+
+@media (max-width: 600px) {
+  .studio {
+    min-width: 0;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .studio-top,
+  .studio-stage,
+  .studio-dock {
+    min-width: 0;
+  }
+
+  .studio-top {
+    gap: 8px;
+    padding: 12px 14px;
+  }
+
+  .studio-brand {
+    gap: 8px;
+  }
+
+  .studio-status {
+    gap: 8px;
+  }
+
+  .studio-stage {
+    padding: 12px 10px 8px;
+  }
+
+  .studio-dock {
+    padding: 10px 14px 12px;
+  }
+
+  .studio-dock-row {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .studio-transport {
+    gap: 10px;
+  }
+
+  .studio-play {
+    min-height: 44px;
+  }
+
+  .studio-dock-row.bottom {
+    row-gap: 8px;
+  }
+
+  .studio-dock-row.bottom .studio-message {
+    flex-basis: 100%;
+    text-align: left;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+  }
+
+  .studio-mic select {
+    max-width: min(168px, 40vw);
+  }
 }

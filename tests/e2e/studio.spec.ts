@@ -32,11 +32,39 @@ test('首屏是空工作台，操作只有录音一个', async ({ page }) => {
 
   // 音色面板默认收着，首屏不该摊开十二张卡
   await expect(page.getByTestId('instrument-palette')).toHaveCount(0)
+  // 常驻主操作不超过 5 个（D-010）：首屏只有「更多 / 音色 / 播放 / 哼一段」
+  const mainButtons = page.locator(
+    '.studio-top button:visible, .studio-inst-toggle button:visible, .studio-transport button:visible',
+  )
+  expect(await mainButtons.count()).toBeLessThanOrEqual(5)
 
   const text = (await page.getByTestId('studio').innerText()).replace(/\s+/g, '')
   for (const banned of ['调性', '音阶', '和弦', 'BPM', '小节', '量化', '半音']) {
     expect(text).not.toContain(banned)
   }
+})
+
+test('窄屏工作台不溢出，播放按钮有足够触控高度', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/')
+
+  const widths = await page.evaluate(() => ({
+    viewport: document.documentElement.clientWidth,
+    document: document.documentElement.scrollWidth,
+    overflow: Array.from(document.querySelectorAll<HTMLElement>('*'))
+      .filter((element) => element.getBoundingClientRect().right > window.innerWidth + 1)
+      .map((element) => ({
+        tag: element.tagName,
+        className: typeof element.className === 'string' ? element.className : '',
+        right: Math.round(element.getBoundingClientRect().right),
+        width: Math.round(element.getBoundingClientRect().width),
+      }))
+      .slice(-12),
+  }))
+  expect(widths.document, JSON.stringify(widths.overflow)).toBeLessThanOrEqual(widths.viewport)
+
+  const playButton = await page.getByTestId('studio-play').boundingBox()
+  expect(playButton?.height).toBeGreaterThanOrEqual(44)
 })
 
 test('录两段、拖动、刷新、复制、换音色', async ({ page }) => {
@@ -57,6 +85,12 @@ test('录两段、拖动、刷新、复制、换音色', async ({ page }) => {
   await recordOnce(page)
   await waitForTrackCount(page, 2)
   await expect(page.getByTestId('clip-block')).toHaveCount(2)
+
+  // 有内容时也一样不超过 5 个常驻主操作（导出菜单收在「导出」里）
+  const mainButtons = page.locator(
+    '.studio-top button:visible, .studio-inst-toggle button:visible, .studio-transport button:visible',
+  )
+  expect(await mainButtons.count()).toBeLessThanOrEqual(5)
 
   const starts = await page
     .getByTestId('clip-block')
@@ -120,7 +154,8 @@ test('录两段、拖动、刷新、复制、换音色', async ({ page }) => {
   await expect(page.getByTestId('clip-block').first().locator('.tl-clip-inst')).toHaveText('竖琴')
   await expect(page.getByTestId('track-row').first().locator('.tl-inst')).toHaveText('多种音色')
 
-  // 静音
+  // 静音。轨头小操作只在悬停/选中时出现（D-010），先悬停再点
+  await page.getByTestId('track-row').first().locator('.tl-head').hover()
   const mute = page.getByTestId('track-mute').first()
   await mute.click()
   await expect(page.getByTestId('track-row').first().locator('.tl-head')).toHaveClass(/muted/)
@@ -231,4 +266,125 @@ test('录音中可以静音麦克风再恢复', async ({ page }) => {
   await page.waitForTimeout(1200)
   await page.getByTestId('studio-record').click()
   await page.waitForSelector('[data-testid="track-row"]', { timeout: 120_000 })
+})
+
+test('删掉积木可以撤销找回', async ({ page }) => {
+  await page.goto('/')
+  await recordOnce(page)
+  await waitForTrackCount(page, 1)
+
+  await page.getByTestId('clip-block').first().click()
+  await page.getByTestId('clip-remove').click()
+  await expect(page.getByTestId('studio-empty')).toBeVisible()
+
+  // 删除不是永别：底部给一条带「撤销」的提示
+  await expect(page.getByTestId('studio-undo-toast')).toBeVisible()
+  await page.getByTestId('studio-undo').click()
+  await waitForTrackCount(page, 1)
+  await expect(page.getByTestId('clip-block')).toHaveCount(1)
+})
+
+test('片段架能试听、改名、换音色', async ({ page }) => {
+  await page.goto('/')
+  await recordOnce(page)
+  await waitForTrackCount(page, 1)
+
+  await page.getByTestId('more-toggle').click()
+  await page.getByTestId('more-shelf').click()
+  await expect(page.getByTestId('studio-shelf')).toBeVisible()
+  await expect(page.getByTestId('shelf-card')).toHaveCount(1)
+
+  // 改名
+  await page.getByTestId('shelf-rename').click()
+  const input = page.getByTestId('shelf-name-input')
+  await input.fill('副歌那句')
+  await input.press('Enter')
+  await expect(page.getByTestId('shelf-name')).toHaveText('副歌那句')
+
+  // 换音色：这段录音用到的积木跟着换
+  await page.getByTestId('shelf-instrument').selectOption('koto')
+  await expect(page.getByTestId('clip-block').first().locator('.tl-clip-inst')).toHaveText('古筝', {
+    timeout: 90_000,
+  })
+
+  // 试听只播这一段，不报错
+  await page.getByTestId('shelf-preview').click()
+  await expect(page.getByTestId('studio-shelf')).toBeVisible()
+  await page.getByTestId('shelf-close').click()
+  await expect(page.getByTestId('studio-shelf')).toHaveCount(0)
+})
+
+test('片段可以用键盘移动和调整长度', async ({ page }) => {
+  await page.goto('/')
+  await recordOnce(page)
+  await waitForTrackCount(page, 1)
+  await expect(page.getByTestId('studio-message')).toContainText('已经成块', { timeout: 90_000 })
+
+  const clip = page.getByTestId('clip-block').first()
+  const moveControl = page.getByTestId('clip-keyboard-move').first()
+  const startBefore = Number(await clip.getAttribute('data-start-sec'))
+  await moveControl.focus()
+  await page.keyboard.press('ArrowRight')
+  await expect.poll(async () => Number(await clip.getAttribute('data-start-sec'))).toBeCloseTo(
+    startBefore + 0.25,
+    2,
+  )
+
+  await page.keyboard.press('Shift+ArrowRight')
+  await expect.poll(async () => Number(await clip.getAttribute('data-start-sec'))).toBeCloseTo(
+    startBefore + 1.25,
+    2,
+  )
+
+  const durationBefore = Number(await clip.getAttribute('data-duration-sec'))
+  const resizeControl = page.getByTestId('clip-resize').first()
+  await resizeControl.focus()
+  await page.keyboard.press('ArrowRight')
+  const expectedDuration = Math.round((durationBefore + 0.25) / 0.25) * 0.25
+  await expect.poll(async () => Number(await clip.getAttribute('data-duration-sec'))).toBeCloseTo(
+    expectedDuration,
+    2,
+  )
+})
+
+test('麦克风等待状态明确并阻止重复请求', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+      configurable: true,
+      value: () => new Promise<MediaStream>(() => undefined),
+    })
+  })
+  await page.goto('/')
+  await page.getByTestId('studio-record').click()
+
+  await expect(page.getByTestId('studio-record')).toBeDisabled()
+  await expect(page.getByTestId('studio-working')).toContainText('正在连接麦克风')
+  await expect(page.getByTestId('studio-message')).toContainText('请在浏览器提示中允许使用')
+})
+
+test('转谱模型首次加载失败后可以重试', async ({ page }) => {
+  let modelRequests = 0
+  await page.route('**/models/basic-pitch/model.json', async (route) => {
+    modelRequests += 1
+    if (modelRequests === 1) {
+      await route.fulfill({
+        status: 503,
+        contentType: 'text/plain',
+        body: 'temporary model fetch failure',
+      })
+      return
+    }
+    await route.continue()
+  })
+
+  await page.goto('/')
+  const retryButton = page.getByTestId('engine-retry')
+  await expect(retryButton).toBeVisible({ timeout: 30_000 })
+  await retryButton.click()
+
+  await expect(page.getByTestId('studio-empty-hint')).toContainText('点下面的圆按钮', {
+    timeout: 120_000,
+  })
+  expect(modelRequests).toBeGreaterThanOrEqual(2)
+  await expect(page.getByTestId('studio-record')).toBeEnabled()
 })

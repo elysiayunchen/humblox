@@ -22,6 +22,8 @@ import { PROJECT_STORE, withStore } from './db'
 /** 录音池里的一段。原始录音永不覆盖，转谱结果只是它的一种解释。 */
 export interface ProjectSource {
   id: string
+  /** 用户起的名。不填就按它在片段架里的顺序显示「片段 N」 */
+  name?: string
   createdAt: number
   /** 录音时长，秒 */
   durationSec: number

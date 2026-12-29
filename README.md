@@ -6,7 +6,7 @@
 **English:** hum a melody and hear it on an instrument, then stitch clips together like building blocks to make a song. No music theory required.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Status: M2](https://img.shields.io/badge/status-M2%20in%20progress-orange.svg)](docs/PLAN.md)
+[![Status: M2](https://img.shields.io/badge/status-M2%20delivered-yellow.svg)](docs/PLAN.md)
 
 ## 这是什么
 
@@ -32,7 +32,7 @@ humblox 的目标只有一句话：**默认界面上不出现任何乐理概念�
 | :--- | :--- | :--- |
 | M0 | 技术验证：浏览器里哼唱转音符的准确率与速度 | 完成 |
 | M1 | 魔法瞬间：哼一段，听到钢琴版 | 交付完成，真人可用性测试待做（低音已核：干净录音 ±1 半音 83.7%） |
-| M2 | 积木拼接：乐器、片段、拼歌板、导出 | 进行中（拼歌板与 WAV/MIDI 导出已落地，片段架未做） |
+| M2 | 积木拼接：乐器、片段架、拼歌板、工程文件、撤销、导出 | 交付完成，真人验收待做 |
 | M3 | 乐理隐身：自动找调、对拍、跨片段贴合 | 未开始 |
 | M4 | 一键伴奏：和弦、低音、鼓点、风格 | 未开始 |
 | M5 | 创造力：变奏、保留原声、离线、双语 | 未开始 |
@@ -42,12 +42,13 @@ humblox 的目标只有一句话：**默认界面上不出现任何乐理概念�
 
 ## 当前状态
 
-M1 交付完成、M2 进行中。现在能做的是：哼一段 → 自动转谱 → 用选好的乐器弹出来 →
-变成时间轴上一块积木 → 拖动、复制、拉长循环 → 多条轨各自一种音色一起播。
+M1 交付完成、M2 交付完成、都待真人验收。现在能做的是：哼一段 → 自动转谱 → 用选好的乐器弹出来 →
+变成时间轴上一块积木 → 拖动、复制、拉长循环 → 多条轨各自一种音色一起播 →
+在片段架里统一管理录音 → 导出 WAV、MIDI 或自包含的工程文件。
 
 M0 的实测结论：浏览器里转谱可行，Vocadito 40 段真人演唱 F1 59%，30 倍实时。
 
-还没做的：片段架、工程文件导出、撤销（M2 收尾），自动找调与对拍（M3），一键伴奏（M4），离线与双语（M5）。
+还没做的：M1/M2 的真人可用性验收；自动找调与对拍（M3），一键伴奏（M4），离线与双语（M5）。
 
 已拍板的设计取舍与实测数据都在[技术决策](docs/DECISIONS.md)里，改设计先看它。
 

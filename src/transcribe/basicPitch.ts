@@ -15,6 +15,8 @@ import {
 } from '@spotify/basic-pitch'
 import { getBackend } from '@tensorflow/tfjs'
 import type { RawNote } from '@core/types'
+import { removeHarmonicArtifacts } from '@core/pitchArtifacts'
+import { fillPitchGaps } from '@core/pitchGapFill'
 import {
   conditionForTranscription,
   dropUnsingableNotes,
@@ -25,6 +27,7 @@ import {
 import { fuseNoteStreams, mergeAdjacentSamePitch, pruneWeakNotes } from '@core/merge'
 import { DEFAULT_SENSITIVITY, sensitivityToParams, type TranscribeParams } from '@core/sensitivity'
 import { notesFromPitchFrames } from '@core/pitchSegments'
+import { detectStablePitchNotes } from './pitchSupplement'
 
 /** Basic Pitch 只接受这个采样率。 */
 export const MODEL_SAMPLE_RATE = 22050
@@ -48,6 +51,8 @@ export interface TranscribeOptions {
   sensitivity?: number
   /** 怎么从模型输出里取音符：onset 靠起音检测，pitch 只看逐帧音高 */
   mode?: 'onset' | 'pitch' | 'fuse'
+  /** 用原声上的稳定单音基频补识别结果未覆盖的长空档。 */
+  fillStablePitchGaps?: boolean
   /**
    * 强制做「逐音复核」，即使底噪测出来很干净。
    *
@@ -98,6 +103,9 @@ function getEngine(): Promise<BasicPitch> {
         backend: getBackend(),
       }
       return engine
+    }).catch((error: unknown) => {
+      enginePromise = null
+      throw error
     })
   }
   return enginePromise
@@ -131,7 +139,7 @@ let warmupPromise: Promise<void> | null = null
  */
 export function warmup(): Promise<void> {
   if (warmupPromise === null) {
-    warmupPromise = (async () => {
+    const pending = (async () => {
       const engine = await getEngine()
       const silence = new Float32Array(MODEL_SAMPLE_RATE)
       await engine.evaluateModel(
@@ -140,6 +148,13 @@ export function warmup(): Promise<void> {
         () => undefined,
       )
     })()
+    warmupPromise = pending.catch((error: unknown) => {
+      // A failed fetch or backend initialization must not poison every retry this session.
+      warmupPromise = null
+      enginePromise = null
+      engineStats = { modelLoadMs: 0, backend: 'unknown' }
+      throw error
+    })
   }
   return warmupPromise
 }
@@ -260,7 +275,7 @@ export async function transcribeAudioBuffer(
         )
       : rawNotes
 
-  const notes = dropUnsingableNotes(
+  const modelNotes = dropUnsingableNotes(
     mode === 'fuse'
       ? consistent
       : pruneWeakNotes(mergeAdjacentSamePitch(consistent), {
@@ -268,6 +283,16 @@ export async function transcribeAudioBuffer(
           minAmplitude: mode === 'pitch' ? 0.12 : 0.08,
         }),
   )
+  let notes = modelNotes
+  if (options.fillStablePitchGaps === true) {
+    const stablePitchNotes = detectStablePitchNotes(
+      conditioned.samples,
+      input.sampleRate,
+      conditioned.noise.signalDb,
+    )
+    const withoutHarmonicArtifacts = removeHarmonicArtifacts(modelNotes, stablePitchNotes)
+    notes = dropUnsingableNotes(fillPitchGaps(withoutHarmonicArtifacts, stablePitchNotes))
+  }
 
   return {
     notes,

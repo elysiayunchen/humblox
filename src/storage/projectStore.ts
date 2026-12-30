@@ -15,6 +15,8 @@
  * 用户要能拿钢琴弹主旋律、同时用贝斯铺低音。
  */
 import { defaultTrackName, snapUpSec, type Track, type TrackClip } from '@core/timeline'
+import type { SourceAnalysis } from '@core/fit'
+import type { MusicalKey } from '@core/theory'
 import type { RawNote } from '@core/types'
 import { DEFAULT_INSTRUMENT_ID } from '@audio/instruments'
 import { PROJECT_STORE, withStore } from './db'
@@ -45,6 +47,14 @@ export interface ProjectSource {
    * 原始 audio 字段仍然是最早那一版录音，一个字节都没动（P5：原声永存）。
    */
   cleaned?: boolean
+  /**
+   * 转谱刚出来的原始音符（M3）。source.notes 是贴调、量化之后的当前呈现；
+   * 换调式、拖「整齐 / 自然」滑杆时都从 rawNotes 重算，不叠着改。
+   * 老数据没有这个字段，就按 notes 本身当原始。
+   */
+  rawNotes?: RawNote[]
+  /** 这段录音自己的调性与速度分析（M3，analyzeSource 的结果） */
+  analysis?: SourceAnalysis
 }
 
 export interface ProjectFileV2 {
@@ -53,6 +63,10 @@ export interface ProjectFileV2 {
   savedAt: number
   sources: ProjectSource[]
   tracks: Track[]
+  /** 整首歌的调（界面上叫「明亮 / 忧郁」，M3）。缺省时由第一段录音的分析推导 */
+  songKey?: MusicalKey
+  /** 「整齐 / 自然」滑杆 0–1（M3，默认 0 自然） */
+  groove?: number
 }
 
 /** v1 的老结构，只用来迁移。 */

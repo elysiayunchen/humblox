@@ -46,6 +46,14 @@ import { SEPARATION_SAMPLE_RATE, isSeparationSupported } from '@core/separate'
 import { resampleToModelInput, separateVocals, splitStereo } from '@audio/separateClient'
 import { renderTimeline, renderToWav } from '@audio/render'
 import { extractWaveform, type WaveformData } from '@core/waveform'
+import {
+  analyzeSource,
+  DEFAULT_GROOVE,
+  fitSourceNotes,
+  GROOVE_MAX,
+  GROOVE_MIN,
+} from '@core/fit'
+import type { MusicalKey } from '@core/theory'
 import type { RawNote } from '@core/types'
 import { transcribeAudioBuffer, warmup } from '@transcribe/basicPitch'
 import { downloadBlob, todayStamp } from './download'
@@ -89,6 +97,28 @@ async function blobToBase64(blob: Blob): Promise<string> {
 
 /** 录到这么久自动停 */
 const AUTO_STOP_SEC = 20
+
+/** 整首歌的调（界面上叫「感觉：明亮 / 忧郁」）：存过用存的，没存过按第一段有分析的录音推 */
+function effectiveSongKey(file: ProjectFileV2 | null): MusicalKey | null {
+  if (file === null) return null
+  if (file.songKey !== undefined) return file.songKey
+  const withAnalysis = file.sources.find((source) => source.analysis !== undefined)
+  return withAnalysis?.analysis?.key ?? null
+}
+
+/** 把工程里所有录音按整首歌的调与「整齐 / 自然」重算一遍；从 rawNotes 重算，不叠着改 */
+function refitSources(file: ProjectFileV2, songKey: MusicalKey, groove: number): ProjectFileV2 {
+  return {
+    ...file,
+    songKey,
+    groove,
+    sources: file.sources.map((source) => {
+      const rawNotes = source.rawNotes ?? source.notes
+      const analysis = source.analysis ?? analyzeSource(rawNotes)
+      return { ...source, notes: fitSourceNotes(rawNotes, analysis, songKey, groove) }
+    }),
+  }
+}
 /** 每秒多少像素。放大一点才看得清音符，太密了就横向滚 */
 const PX_PER_SEC = 46
 
@@ -441,13 +471,20 @@ export function StudioPage(): React.JSX.Element {
         return
       }
 
+      const analysis = analyzeSource(result.notes)
+      const songKey = effectiveSongKey(projectRef.current) ?? analysis.key
+      const groove = projectRef.current?.groove ?? DEFAULT_GROOVE
+      const fittedNotes = fitSourceNotes(result.notes, analysis, songKey, groove)
+
       const source: ProjectSource = {
         id: crypto.randomUUID(),
         createdAt: Date.now(),
         durationSec: decoded.duration,
         audio: blob,
         audioType: blob.type,
-        notes: result.notes,
+        notes: fittedNotes,
+        rawNotes: result.notes,
+        analysis,
         sensitivity: sensitivityRef.current,
         transcribe: {
           rawCount: result.rawCount,
@@ -456,7 +493,12 @@ export function StudioPage(): React.JSX.Element {
         },
       }
 
-      const next = await appendSource(source, { instrumentId: instrumentIdRef.current })
+      let next = await appendSource(source, { instrumentId: instrumentIdRef.current })
+      // 第一段录音顺手把整首歌的调与整齐度记进工程
+      if (next.songKey === undefined) {
+        next = { ...next, songKey, groove }
+        await saveProject(next)
+      }
       // 录音也是一次编辑：撤销要能把这段新内容收回去
       pushUndo(projectRef.current)
       setUndoToast(null)
@@ -515,7 +557,7 @@ export function StudioPage(): React.JSX.Element {
       setLastTake({
         sourceId: source.id,
         waveform,
-        notes: result.notes,
+        notes: fittedNotes,
         durationSec: decoded.duration,
         instrumentId: instrumentIdRef.current,
       })
@@ -523,13 +565,13 @@ export function StudioPage(): React.JSX.Element {
       failedAudioRef.current = null
       const instrumentId = instrumentIdRef.current
       const instrumentName = findInstrument(instrumentId)?.name ?? '音色'
-      const blockMessage = `${result.notes.length} 个音，已经成块了。拖到别的位置，或者再哼一段。`
+      const blockMessage = `${fittedNotes.length} 个音，已经成块了。拖到别的位置，或者再哼一段。`
       setMessage(isInstrumentLoaded(instrumentId) ? blockMessage : `正在准备${instrumentName}……`)
 
       // 只回放刚录的这块，不把整首歌一起放——不然听到的是别的块的旧音色，
       // 会以为「刚换的音色没生效」
       stopPlayback()
-      const playback = previewNotes(result.notes, instrumentId)
+      const playback = previewNotes(fittedNotes, instrumentId)
       void playback?.ready
         .then(() => setMessage(blockMessage))
         .catch((error: unknown) => {
@@ -613,8 +655,14 @@ export function StudioPage(): React.JSX.Element {
         fillStablePitchGaps: true,
       })
 
+      const analysis = analyzeSource(result.notes)
+      const songKeyNow = effectiveSongKey(projectRef.current) ?? analysis.key
+      const grooveNow = projectRef.current?.groove ?? DEFAULT_GROOVE
+      const fittedNotes = fitSourceNotes(result.notes, analysis, songKeyNow, grooveNow)
       const next = await updateSource(source.id, {
-        notes: result.notes,
+        notes: fittedNotes,
+        rawNotes: result.notes,
+        analysis,
         cleaned: true,
         transcribe: {
           rawCount: result.rawCount,
@@ -628,11 +676,11 @@ export function StudioPage(): React.JSX.Element {
       setLastTake((previous) =>
         previous === null || previous.sourceId !== source.id
           ? previous
-          : { ...previous, notes: result.notes },
+          : { ...previous, notes: fittedNotes },
       )
       setNoiseWarning(result.noise.snrDb < NOISY_SNR_DB)
       setMessage(
-        `深度清洗后认到 ${result.notes.length} 个音（原来是 ${before} 个）。原始录音没动，随时可以删掉这一段重录。`,
+        `深度清洗后认到 ${fittedNotes.length} 个音（原来是 ${before} 个）。原始录音没动，随时可以删掉这一段重录。`,
       )
     } catch (error) {
       setMessage(
@@ -1300,10 +1348,50 @@ export function StudioPage(): React.JSX.Element {
     sensitivityRef.current = value
   }, [])
 
+  /**
+   * 拖「整齐 / 自然」滑杆：把工程里所有录音从原始音符重算一遍。
+   * 0 = 自然（节奏和哼的一样），1 = 整齐（起止点全落到最近的网格线上）。
+   */
+  const handleGrooveChange = useCallback(
+    (value: number) => {
+      const clamped = Math.min(Math.max(value, GROOVE_MIN), GROOVE_MAX)
+      const file = projectRef.current
+      const songKey = effectiveSongKey(file)
+      if (file === null || songKey === null) return
+      applyEdit((current) => refitSources(current, effectiveSongKey(current) ?? songKey, clamped))
+      setMessage(
+        clamped === 0 ? '节奏：自然，和你哼的一样。' : `节奏：对齐了 ${Math.round(clamped * 100)}%。`,
+      )
+    },
+    [applyEdit],
+  )
+
+  /**
+   * 「感觉：明亮 / 忧郁」二选一：主音不变，只换调式，工程里所有录音重新贴调。
+   * 界面不出现大调、小调这类词（P3）。
+   */
+  const handleModeChange = useCallback(
+    (mode: 'major' | 'minor') => {
+      const file = projectRef.current
+      const key = effectiveSongKey(file)
+      if (file === null || key === null) {
+        setMessage('先哼一段，再说感觉。')
+        return
+      }
+      if (key.mode === mode) return
+      const songKey: MusicalKey = { tonic: key.tonic, mode }
+      applyEdit((current) => refitSources(current, songKey, current.groove ?? DEFAULT_GROOVE))
+      setMessage(mode === 'major' ? '换成更明亮的弹法，听听看。' : '换成更忧郁的弹法，听听看。')
+    },
+    [applyEdit],
+  )
+
   const tracks = project?.tracks ?? []
   const durationSec = timelineDurationSec(tracks)
   const sources = project !== null ? sourceMap(project.sources) : new Map<string, ProjectSource>()
   const contentWidth = Math.max(durationSec, 20) * PX_PER_SEC
+  const grooveValue = project?.groove ?? DEFAULT_GROOVE
+  const songKeyNow = effectiveSongKey(project)
   const inShell = isEmbeddedWebView()
   const clipCount = countClips(project)
   const selectedClipInfo =
@@ -1855,6 +1943,37 @@ export function StudioPage(): React.JSX.Element {
               ))}
             </select>
           </label>
+          {clipCount > 0 && songKeyNow !== null && (
+            <>
+              <label className="studio-mic">
+                <span>感觉</span>
+                <select
+                  value={songKeyNow.mode}
+                  onChange={(event) => handleModeChange(event.target.value as 'major' | 'minor')}
+                  data-testid="studio-mode"
+                  aria-label="明亮或忧郁"
+                  title="自动认出来的感觉，也可以点开换个弹法听听"
+                >
+                  <option value="major">明亮</option>
+                  <option value="minor">忧郁</option>
+                </select>
+              </label>
+              <label className="studio-tune-inline">
+                <span>整齐</span>
+                <input
+                  type="range"
+                  min={GROOVE_MIN}
+                  max={GROOVE_MAX}
+                  step="0.05"
+                  value={grooveValue}
+                  onChange={(event) => handleGrooveChange(Number(event.target.value))}
+                  data-testid="studio-groove"
+                  aria-label="整齐与自然"
+                />
+                <span className="mono">{Math.round(grooveValue * 100)}%</span>
+              </label>
+            </>
+          )}
 
           <p
             className="studio-message"

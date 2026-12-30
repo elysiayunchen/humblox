@@ -114,4 +114,46 @@ describe('工程文件导出导入', () => {
     raw.sources[0]!.notes[0]!['midi'] = 'sixty'
     await expect(parseProjectText(JSON.stringify(raw))).rejects.toThrow(/不是有效数字/)
   })
+
+  it('M3 新增的整首歌调、整齐度、原始音符与分析结果能完整往返', async () => {
+    const project = makeProject()
+    const analysis = {
+      key: { tonic: 'G', mode: 'major' as const },
+      keyConfidence: 0.82,
+      alternative: { tonic: 'E', mode: 'minor' as const },
+      bpm: 118.5,
+      originSec: 0.07,
+      beatConfidence: 0.64,
+    }
+    project.songKey = { tonic: 'C', mode: 'minor' }
+    project.groove = 0.45
+    project.sources[0]!.rawNotes = NOTES
+    project.sources[0]!.analysis = analysis
+
+    const restored = await parseProjectText(await serializeProject(project))
+
+    expect(restored.songKey).toEqual({ tonic: 'C', mode: 'minor' })
+    expect(restored.groove).toBe(0.45)
+    expect(restored.sources[0]?.rawNotes).toEqual(NOTES)
+    expect(restored.sources[0]?.analysis).toEqual(analysis)
+  })
+
+  it('老工程没有 M3 字段照样能读；坏调性被忽略、整齐度被夹回 0–1，不拦整份工程', async () => {
+    const raw = JSON.parse(await serializeProject(makeProject())) as Record<string, unknown>
+    const legacy = await parseProjectText(JSON.stringify(raw))
+    expect(legacy.songKey).toBeUndefined()
+    expect(legacy.groove).toBeUndefined()
+    expect(legacy.sources[0]?.rawNotes).toBeUndefined()
+    expect(legacy.sources[0]?.analysis).toBeUndefined()
+
+    raw.songKey = { tonic: 'H', mode: 'dorian' }
+    raw.groove = 7
+    raw.sources = [
+      { ...(raw.sources as Array<Record<string, unknown>>)[0], analysis: { key: 'C', bpm: 'x' } },
+    ]
+    const tolerant = await parseProjectText(JSON.stringify(raw))
+    expect(tolerant.songKey).toBeUndefined()
+    expect(tolerant.groove).toBe(1)
+    expect(tolerant.sources[0]?.analysis).toBeUndefined()
+  })
 })

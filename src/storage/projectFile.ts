@@ -14,6 +14,8 @@
  */
 import type { TrackClip } from '@core/timeline'
 import type { Track } from '@core/timeline'
+import type { SourceAnalysis } from '@core/fit'
+import { keyPitchClasses, type MusicalKey } from '@core/theory'
 import type { RawNote } from '@core/types'
 import type { ProjectFileV2, ProjectSource } from './projectStore'
 
@@ -27,6 +29,8 @@ interface ProjectJson {
   savedAt: number
   sources: SourceJson[]
   tracks: Track[]
+  songKey?: MusicalKey
+  groove?: number
 }
 
 const FORMAT = 'humblox-project'
@@ -65,6 +69,8 @@ export async function serializeProject(file: ProjectFileV2): Promise<string> {
     savedAt: Date.now(),
     sources,
     tracks: file.tracks,
+    songKey: file.songKey,
+    groove: file.groove,
   }
   return JSON.stringify(payload, null, 2)
 }
@@ -116,6 +122,39 @@ function parseTranscribe(value: unknown): ProjectSource['transcribe'] {
   }
 }
 
+/** 调性只认 tonal 认识的主音 + major/minor；坏值当没有，不拦整份工程 */
+function parseSongKey(value: unknown): MusicalKey | undefined {
+  if (!isRecord(value)) return undefined
+  const tonic = value.tonic
+  const mode = value.mode
+  if (typeof tonic !== 'string' || (mode !== 'major' && mode !== 'minor')) return undefined
+  try {
+    keyPitchClasses({ tonic, mode })
+  } catch {
+    return undefined
+  }
+  return { tonic, mode }
+}
+
+function parseOptionalNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function parseAnalysis(value: unknown): SourceAnalysis | undefined {
+  if (!isRecord(value)) return undefined
+  const key = parseSongKey(value.key)
+  if (key === undefined) return undefined
+  const bpm = parseOptionalNumber(value.bpm)
+  return {
+    key,
+    keyConfidence: parseOptionalNumber(value.keyConfidence) ?? 0,
+    alternative: parseSongKey(value.alternative),
+    bpm: bpm !== undefined && bpm > 0 ? bpm : 120,
+    originSec: parseOptionalNumber(value.originSec) ?? 0,
+    beatConfidence: parseOptionalNumber(value.beatConfidence) ?? 0,
+  }
+}
+
 function parseSource(value: unknown): ProjectSource {
   if (!isRecord(value)) throw new Error('工程文件里有一段录音不是对象。')
   const id = readString(value.id, '录音编号')
@@ -152,6 +191,8 @@ function parseSource(value: unknown): ProjectSource {
     sensitivity,
     transcribe: parseTranscribe(value.transcribe),
     cleaned: typeof value.cleaned === 'boolean' ? value.cleaned : undefined,
+    rawNotes: Array.isArray(value.rawNotes) ? parseNotes(value.rawNotes, `${id} 原始`) : undefined,
+    analysis: parseAnalysis(value.analysis),
   }
 }
 
@@ -212,6 +253,7 @@ export async function parseProjectText(text: string): Promise<ProjectFileV2> {
     throw new Error('工程文件里有重复的录音编号。')
   }
   const tracks = raw.tracks.map((track) => parseTrack(track, sourceIds))
+  const grooveRaw = parseOptionalNumber(raw.groove)
 
   return {
     format: FORMAT,
@@ -220,5 +262,7 @@ export async function parseProjectText(text: string): Promise<ProjectFileV2> {
       typeof raw.savedAt === 'number' && Number.isFinite(raw.savedAt) ? raw.savedAt : Date.now(),
     sources,
     tracks,
+    songKey: parseSongKey(raw.songKey),
+    groove: grooveRaw === undefined ? undefined : Math.min(Math.max(grooveRaw, 0), 1),
   }
 }

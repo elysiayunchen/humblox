@@ -354,3 +354,16 @@
   4. **整小节**：固定 4 拍一小节；`barsForDuration`（不足一小节算一小节）、`barAlignedDuration`（补齐到整小节）、`snapToBarSec`（最近小节线）、`snapUpToBarSec`（向上接续）、`beatTimesInRange`（界面画拍点线，单次上限 2000 个）。拍点与网格都锚在 originSec 上；整小节锚在 0 秒上（积木按整小节摆放）。
 - **实现与验证：** `src/core/rhythm.ts`；`tests/unit/rhythm.test.ts` 19 条，含 120/80/140 BPM 合成旋律、非零起唱点、±0.02s 抖动、少于 3 音降级、量化半程插值、细网格与整小节函数。全量 `pnpm test` 178 项、`pnpm build` 通过。
 - **已知边界：** 整段都是等长短音（清一色八分音符）时可能把速度认成两倍，需界面上的「快 / 慢」滑杆人工改；真实哼唱（非均匀、滑音、休止、无伴奏）的准确率还没拿基准集与真人录音验证。下一步是把找调、对调、节拍与整小节吸附接进工作台（含滑杆与「修一修」面板），在此之前这些都还是未上屏的纯函数。
+
+## D-024 工作台接入找调贴调与「感觉 / 整齐」控件，分析结果随工程存
+
+- **日期：** 2026-12-30
+- **状态：** 已实现（M3 第三步），待验收
+- **背景：** D-022 的找调/贴调与 D-023 的节拍/量化此前只是未上屏的纯函数，工作台仍原样播放转谱输出；需要把两个内核接进录音流程与工程持久化，同时保证 P3（界面不出现乐理词）与 M2 既有行为不回归。
+- **决策：**
+  1. **胶水层 `src/core/fit.ts`：** `analyzeSource` 对一段转谱音符一次给出 `key / keyConfidence / alternative / bpm / originSec / beatConfidence`；`rhythmForAnalysis` 把速度夹在 40–200 BPM；`fitSourceNotes` 先 `fitNotesToKey` 再按滑杆 `quantizeNotes`；`toggleKeyMode` 保持主音切大/小调。
+  2. **工程数据：** `ProjectSource` 新增可选 `rawNotes`（转谱刚出来的原样）与 `analysis`；`ProjectFileV2` 新增可选 `songKey` 与 `groove`。`source.notes` 永远是当前呈现；换感觉、拖滑杆时一律从 `rawNotes ?? notes` 重算，不叠着改。老工程缺字段照读；导出 JSON 带上新字段；坏调性、坏分析被忽略不拦整份工程，`groove` 夹回 0–1。
+  3. **录音行为：** 第一段录音定下整首歌的 `songKey`（用第一段分析出的调）并写进工程，后续录音各自分析后贴进整首歌的调；「深度清洗」重转的 `notes` 同样走 fit；自动贴调与默认「整齐 0%（自然）」不改变原有确定性音频测试的输出。
+  4. **界面：** 底部设置行在存在积木后出现「感觉：明亮 / 忧郁」下拉（`data-testid="studio-mode"`）与「整齐」滑杆 0–100%（`data-testid="studio-groove"`），沿用 P3 大白话，不出现调性 / BPM / 小节 / 大调小调等词，不新增常驻按钮。
+- **实现与验证：** `tests/unit/fit.test.ts` 11 条；`tests/unit/projectFile.test.ts` +2 条往返与容错；全量 `pnpm test` 191 项（18 文件）、`pnpm build` 通过；e2e 新增 1 条（录完切感觉、刷新仍在、拖整齐滑杆、禁词扫描），全量 27 项绿。踩坑：本机系统代理 7890 不通时 Playwright 的 webServer 探测 127.0.0.1 也会走代理而超时，跑 e2e 前需清 `HTTP_PROXY/HTTPS_PROXY` 并设 `NO_PROXY=127.0.0.1,localhost`（不改仓库配置）。
+- **边界：** 速度滑杆（快 / 慢）、整小节对齐与时长补齐、八度音域适配接入、「修一修」面板尚未开始；没有 `analysis` 的老录音在换感觉/拖滑杆时临时分析 `notes` 重算，但不回写分析结果。

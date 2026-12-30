@@ -388,3 +388,40 @@ test('转谱模型首次加载失败后可以重试', async ({ page }) => {
   expect(modelRequests).toBeGreaterThanOrEqual(2)
   await expect(page.getByTestId('studio-record')).toBeEnabled()
 })
+
+test('录完可以换「明亮 / 忧郁」和「整齐」滑杆，界面只出现大白话', async ({ page }) => {
+  await page.goto('/')
+  await waitForTrackCount(page, 0)
+  await recordOnce(page)
+  await waitForTrackCount(page, 1)
+
+  // 录音之前不出现这两个控件，录完才出现
+  const mode = page.getByTestId('studio-mode')
+  await expect(mode).toBeVisible()
+  const before = await mode.inputValue()
+  expect(['major', 'minor']).toContain(before)
+  const next = before === 'major' ? 'minor' : 'major'
+  await mode.selectOption(next)
+  await expect(mode).toHaveValue(next)
+  await expect(page.getByTestId('studio-message')).toContainText(
+    next === 'minor' ? '更忧郁' : '更明亮',
+  )
+
+  // 刷新后选择还在（存进工程里，不是只改界面状态）
+  await page.waitForTimeout(800)
+  await page.reload()
+  await waitForTrackCount(page, 1)
+  await expect(page.getByTestId('studio-mode')).toHaveValue(next)
+
+  const groove = page.getByTestId('studio-groove')
+  await expect(groove).toBeVisible()
+  await groove.fill('1')
+  await expect(page.getByTestId('studio-message')).toContainText('对齐了 100%')
+  await groove.fill('0')
+  await expect(page.getByTestId('studio-message')).toContainText('自然')
+
+  const text = (await page.getByTestId('studio').innerText()).replace(/\s+/g, '')
+  for (const banned of ['调性', '音阶', '和弦', 'BPM', '小节', '量化', '半音', '大调', '小调']) {
+    expect(text).not.toContain(banned)
+  }
+})
